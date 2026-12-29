@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-12-16
+dateModified: 2026-12-29
 ---
 
 # Sentry Auto-fixes
@@ -47,7 +47,9 @@ devintern worker connect sentry --status --project api,web --repo backend --json
 
 ## Setup with an auth token
 
-`devintern worker connect sentry --token` asks for the URL, organization, project, and token, validates them, and stores the token in an owner-only file. This flow is also used when `SENTRY_AUTH_TOKEN` is already set, with `--env-file` or a self-hosted `--sentry-url`, and when your relay does not offer the integration.
+`devintern worker connect sentry --token` asks for the URL, organization, one or more projects separated by commas, and the token. It checks every project, then adds a monitor for each and stores the token in owner-only files. If any check fails, nothing is written. This flow is also used when `SENTRY_AUTH_TOKEN` is already set, with `--env-file` or a self-hosted `--sentry-url`, and when your relay does not offer the integration.
+
+A project whose monitor already has a saved token is left alone, and the command shows how to replace that token. If the monitor has no saved token, the command stores the one you entered for it, and the monitor uses that token instead of the integration. A token that is only exported in your shell does not count as saved.
 
 A `SENTRY_AUTH_TOKEN` you set always wins over the integration. To move a monitor to the integration, remove the token (from its `env_file`, `[error_monitors.env]`, or the workspace `.env`) and run `devintern worker connect sentry`.
 
@@ -114,7 +116,7 @@ env_file = "env/sentry-api.env"   # contains SENTRY_AUTH_TOKEN=sntrys_...; omit 
 
 Auth tokens resolve from lowest to highest precedence: process environment, workspace `.env`, repo `env_file`, `[repos.env]`, team credentials, the monitor's `env_file`, then `[error_monitors.env]`. A monitor with no token in any of these uses the integration installed in its `organization`. Projects with different credentials can share one worker.
 
-`devintern worker doctor` shows which credential each monitor uses and whether the integration needs to be installed again.
+`devintern worker doctor` shows which credential each monitor uses and whether the integration needs to be installed again. It warns when an auth token is set only in your shell, because a worker started elsewhere, for example as a service, does not get it, and prints the command that saves it.
 
 Changes to `[[error_monitors]]` are validated on live reload but need a worker restart to take effect.
 

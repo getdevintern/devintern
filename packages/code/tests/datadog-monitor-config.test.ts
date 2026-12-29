@@ -198,6 +198,43 @@ describe("Datadog monitors in the worker and dashboard", () => {
       expect(check?.hint).toContain(hint);
     }
   });
+
+  test("the doctor warns about a token that only the shell has", async () => {
+    const savedToken = process.env.DATADOG_ACCESS_TOKEN;
+    const rows = (respond: () => Response, offline = false) =>
+      datadogCredentialChecks({
+        config: parseWorkspaceConfig(toml('service = "api"')),
+        workspaceDir,
+        offline,
+        timeoutMs: 1000,
+        deps: { datadogRequests: { fetchImpl: (async () => respond()) as never } },
+      });
+    const works = () => Response.json({ data: [] });
+    process.env.DATADOG_ACCESS_TOKEN = "ddsat_shell";
+    try {
+      const [ok, warning, ...rest] = await rows(works);
+      expect(rest).toEqual([]);
+      expect(ok?.status).toBe("ok");
+      expect(warning).toMatchObject({
+        id: "datadog-credentials",
+        status: "warn",
+        detail: expect.stringContaining("monitor api-production: DATADOG_ACCESS_TOKEN"),
+        hint: expect.stringContaining(
+          "`devintern worker connect datadog --yes --site datadoghq.com --service api --repo backend",
+        ),
+      });
+      expect(JSON.stringify([ok, warning])).not.toContain("ddsat_shell");
+      expect((await rows(works, true)).map(({ status }) => status)).toEqual(["warn", "warn"]);
+      const rejected = await rows(() => Response.json({ errors: [] }, { status: 401 }));
+      expect(rejected.map(({ status }) => status)).toEqual(["fail"]);
+
+      writeFileSync(join(workspaceDir, ".env"), "DATADOG_ACCESS_TOKEN=ddsat_saved\n");
+      expect((await rows(works)).map(({ status }) => status)).toEqual(["ok"]);
+    } finally {
+      if (savedToken === undefined) delete process.env.DATADOG_ACCESS_TOKEN;
+      else process.env.DATADOG_ACCESS_TOKEN = savedToken;
+    }
+  });
 });
 
 test("an error-monitor run is recorded under its provider", () => {

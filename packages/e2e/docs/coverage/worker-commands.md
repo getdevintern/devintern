@@ -462,7 +462,10 @@ loopback recorder, and every case asserts it received zero requests.
   (`Bun.spawn({ terminal })`) against `providers/fake-sentry.ts`. A valid token
   writes exactly one `[[error_monitors]]` entry and a mode-`0600` token file,
   and the token stays out of `workspace.toml`. A re-run with `SENTRY_AUTH_TOKEN`
-  in the environment adds no duplicate. A token the fake rejects with 401
+  in the environment adds no duplicate. Comma-separated projects get one monitor
+  each, or nothing when one fails its check; a monitor whose `env_file` has no
+  token gets the entered one, and `worker doctor --json` warns about a token
+  that only the shell has until then. A token the fake rejects with 401
   writes nothing. An unknown `--repo` fails before any prompt, and in a
   two-repo workspace cwd's `origin` selects the repository.
 - The token prompt is visible by design, so the PTY echoes the typed token once.

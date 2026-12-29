@@ -84,7 +84,7 @@ query = "env:production"
 env_file = "env/datadog.env"
 ```
 
-Run `devintern worker doctor` to check the token against Datadog, then restart the worker. Error monitors are loaded at startup.
+Run `devintern worker doctor` to check the token against Datadog, then restart the worker. Doctor also warns when the token is set only in your shell, because a worker started elsewhere, for example as a service, does not get it, and prints the command that saves it. Error monitors are loaded at startup.
 
 | Key                                 | Default                    | Description                                                                       |
 | ----------------------------------- | -------------------------- | --------------------------------------------------------------------------------- |

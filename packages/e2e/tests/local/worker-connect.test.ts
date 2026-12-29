@@ -283,7 +283,7 @@ interface ErrorMonitorToml {
   project: string;
   base_url?: string;
   query?: string;
-  env_file: string;
+  env_file?: string;
 }
 
 function stripAnsi(value: string): string {
@@ -303,11 +303,12 @@ function occurrences(haystack: string, needle: string): number {
 function sentryAnswers(
   sentry: FakeSentryServer,
   token?: string,
+  projects: string = PROJECT,
 ): Array<[prompt: string, answer: string]> {
   const answers: Array<[string, string]> = [
     ["Sentry URL [https://sentry.io]: ", sentry.url],
     ["Sentry organization slug: ", ORG],
-    ["Sentry project slug: ", PROJECT],
+    ["Sentry project slug (separate several with commas): ", projects],
     ["Sentry search filter (optional, e.g. environment:production): ", ""],
   ];
   if (token !== undefined) answers.push(["Sentry auth token (input hidden): ", token]);
@@ -652,7 +653,7 @@ ptyTest(
       expect(config.includes(FIXTURE_TOKEN)).toBe(false);
       expect(readFileSync(fixture.envPath, "utf8").includes(FIXTURE_TOKEN)).toBe(false);
 
-      const tokenFile = join(fixture.workspaceDir, monitors[0]!.env_file);
+      const tokenFile = join(fixture.workspaceDir, monitors[0]!.env_file!);
       expect(first.output).toContain(`💾 Added [[error_monitors]] "${monitors[0]!.id}"`);
       expect(first.output).toContain(`🔐 Stored its token in ${tokenFile} (mode 0600).`);
       expect(existsSync(tokenFile)).toBe(true);
@@ -683,6 +684,93 @@ ptyTest(
       expect(sentry.listRequests).toHaveLength(2);
       expect(sentry.unexpectedRequests).toEqual([]);
 
+      expect(fixture.recorder.requests).toEqual([]);
+    } finally {
+      await fixture.release();
+    }
+  },
+  120_000,
+);
+
+ptyTest(
+  "worker connect sentry splits projects, stores the token for a monitor without one, and doctor warns until then",
+  async () => {
+    const fixture = new ConnectFixture();
+    try {
+      const [repo] = await fixture.bootstrap();
+      const sentry = fixture.sentry({
+        expectedToken: FIXTURE_TOKEN,
+        otherProjects: ["web", "billing"],
+      });
+      const monitor = (id: string, project: string) =>
+        `\n[[error_monitors]]\nid = "${id}"\nprovider = "sentry"\nrepo = "${repo!.repoName}"\n` +
+        `organization = "${ORG}"\nproject = "${project}"\nbase_url = "${sentry.url}"\n` +
+        `env_file = "env/${id}.env"\n`;
+      writeFileSync(
+        fixture.configPath,
+        readFileSync(fixture.configPath, "utf8") +
+          monitor("bare", PROJECT) +
+          monitor("done", "billing"),
+      );
+      const envFile = (id: string) => join(fixture.workspaceDir, "env", `${id}.env`);
+      mkdirSync(join(fixture.workspaceDir, "env"), { recursive: true });
+      writeFileSync(envFile("bare"), "OTHER=1\n");
+      writeFileSync(envFile("done"), `SENTRY_AUTH_TOKEN=${BAD_TOKEN}\n`);
+
+      const doctorRows = async () => {
+        const doctor = await fixture.run(
+          ["worker", "doctor", "--offline", "--json"],
+          fixture.root,
+          { SENTRY_AUTH_TOKEN: FIXTURE_TOKEN },
+        );
+        expect(occurrences(doctor.stdout + doctor.stderr, FIXTURE_TOKEN)).toBe(0);
+        const { checks } = JSON.parse(doctor.stdout) as {
+          checks: Array<{ name: string; status: string; message: string; hint?: string }>;
+        };
+        return {
+          exitCode: doctor.exitCode,
+          rows: checks.filter((check) => check.name === "sentry-credentials"),
+        };
+      };
+      const unsaved = await doctorRows();
+      expect(unsaved.rows.map(({ status }) => status)).toEqual(["pass", "warn", "pass"]);
+      expect(unsaved.rows[1]).toMatchObject({
+        message: expect.stringContaining("monitor bare: SENTRY_AUTH_TOKEN is set only in"),
+        hint: expect.stringContaining("devintern worker connect sentry --yes"),
+      });
+
+      const before = fixture.snapshot();
+      const refused = await fixture.runInTerminal(
+        ["worker", "connect", "sentry", "--token"],
+        sentryAnswers(sentry, FIXTURE_TOKEN, `${PROJECT},web,missing`),
+      );
+      expect(refused.exitCode, redact(refused.output)).toBe(1);
+      expect(refused.output).toContain(`Sentry setup skipped: ${ORG}/missing: `);
+      expect(refused.output).toContain("No monitor or credential file was written.");
+      expect(fixture.snapshot()).toEqual(before);
+      expect(readFileSync(envFile("bare"), "utf8")).toBe("OTHER=1\n");
+
+      const result = await fixture.runInTerminal(
+        ["worker", "connect", "sentry", "--token"],
+        sentryAnswers(sentry, FIXTURE_TOKEN, `${PROJECT}, web,billing`),
+      );
+      expect(result.exitCode, redact(result.output)).toBe(0);
+      expect(occurrences(result.output, FIXTURE_TOKEN)).toBe(0);
+      expect(occurrences(result.output, BAD_TOKEN)).toBe(0);
+      expect(result.output).toContain(`Stored its token in ${envFile("bare")} (mode 0600).`);
+      expect(result.output).toContain('Added [[error_monitors]] "sentry-web"');
+      expect(result.output).toContain('Sentry monitor "done" is already configured');
+      expect(fixture.errorMonitors().map(({ id }) => id)).toEqual(["bare", "done", "sentry-web"]);
+      const stored = `SENTRY_AUTH_TOKEN=${FIXTURE_TOKEN}\n`;
+      expect(readFileSync(envFile("bare"), "utf8") === `OTHER=1\n${stored}`).toBe(true);
+      expect(statSync(envFile("bare")).mode & 0o777).toBe(0o600);
+      expect(readFileSync(envFile("sentry-web"), "utf8") === stored).toBe(true);
+      expect(readFileSync(envFile("done"), "utf8")).toBe(`SENTRY_AUTH_TOKEN=${BAD_TOKEN}\n`);
+
+      const saved = await doctorRows();
+      expect(saved.rows.map(({ status }) => status)).toEqual(["pass", "pass", "pass"]);
+      // The warning did not change the exit code.
+      expect(saved.exitCode).toBe(unsaved.exitCode);
       expect(fixture.recorder.requests).toEqual([]);
     } finally {
       await fixture.release();

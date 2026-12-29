@@ -234,9 +234,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: Datadog Error Tracking
 - Status: `default`
-- Evidence: `tests/local/worker-datadog-monitor.test.ts` (`bun run --filter @devintern/e2e test`). The search reaches `api.datadoghq.eu` with the quoted service, the parenthesized `query`, a 7-day window, `persona: "ALL"`, and `states: ["OPEN"]`. The issue gets one run (`origin = error_monitor`, `tracker = datadog`) and one pull request titled with its short id; its details are read once. The task file has the framed error facts and stack frame, and neither the sample's raw `event` nor the token. A later `regressed_at` starts exactly one more run. The same file checks the `datadog-credentials` row of `worker doctor --json` for a working token, a 401, a 403, and an unreachable site.
+- Evidence: `tests/local/worker-datadog-monitor.test.ts` (`bun run --filter @devintern/e2e test`). The search reaches `api.datadoghq.eu` with the quoted service, the parenthesized `query`, a 7-day window, `persona: "ALL"`, and `states: ["OPEN"]`. The issue gets one run (`origin = error_monitor`, `tracker = datadog`) and one pull request titled with its short id; its details are read once. The task file has the framed error facts and stack frame, and neither the sample's raw `event` nor the token. A later `regressed_at` starts exactly one more run. The same file checks the `datadog-credentials` row of `worker doctor --json` for a working token, a token that only the shell has (an extra warning), a 401, a 403, and an unreachable site.
 - Missing: A live Datadog account, so the real response shapes, search syntax, permissions, and rate limit headers are only modeled from Datadog's documentation. Source health transitions run through the same acquirer as Sentry and are not repeated here.
-- Last reviewed: 2026-12-26
+- Last reviewed: 2026-12-29
 
 ### `worker connect datadog` with flags and at a terminal
 
