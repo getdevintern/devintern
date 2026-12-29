@@ -244,9 +244,10 @@ describe("worker init onboarding", () => {
       expect(result.ok).toBe(true);
       expect(signIns).toBe(1);
       const all = logs.join("\n");
-      expect(all).toContain("Sign-in skipped. Sign in later with `devintern worker login");
+      expect(all).toContain("⏭️  Sign-in skipped.");
+      expect(all.match(/devintern worker login/g)).toHaveLength(1);
       expect(questions.some((question) => question.includes("connect the relay"))).toBe(false);
-      expect(all).toContain("Relay needs sign-in; skipped.");
+      expect(all).not.toContain("Relay needs sign-in");
     });
 
     test("Ctrl+C during sign-in says what was saved and how to continue", async () => {

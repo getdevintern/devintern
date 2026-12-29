@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { readinessBlockers } from "../src/lib/init/worker-init-readiness-blockers";
+import {
+  readinessBlockers,
+  withSessionSignIn,
+} from "../src/lib/init/worker-init-readiness-blockers";
 import { blockingSteps } from "../src/lib/observability/blocking-step-order";
+import { githubAuthorizeStep } from "../src/lib/observability/github-credential-check";
+import { linearReauthorizeStep } from "../src/lib/observability/linear-credential-check";
 import type { ReadinessCheck } from "../src/lib/observability/readiness";
 import { workerDoctorClosingLine } from "../src/lib/observability/worker-readiness";
 
@@ -45,13 +50,57 @@ describe("blocking step order", () => {
   });
 
   test("wizard blockers: one line per step, sign-in first", () => {
-    const blockers = readinessBlockers([repo, credential, entitlement], undefined);
-    expect(blockers).toHaveLength(2);
-    expect(blockers[0].text).toStartWith("Automation entitlement: Sign in to start");
-    expect(blockers[1].text).toStartWith(
-      "Repository access / GitHub credential: After signing in, run `devintern worker connect github`",
+    const nextStep = githubAuthorizeStep();
+    const blockers = readinessBlockers(
+      [{ ...repo, nextStep }, { ...credential, hint: `${CONNECT}.`, nextStep }, entitlement],
+      undefined,
+      { envPath: "~/.devintern/.env" },
     );
+    expect(blockers.map((blocker) => blocker.text)).toEqual([
+      "Sign in: `devintern worker login github`",
+      "Connect GitHub so it can open pull requests: `devintern worker connect github` " +
+        "(or set GITHUB_TOKEN in ~/.devintern/.env)",
+    ]);
     expect(blockers[1].linear).toBe(true);
+  });
+
+  test("wizard blockers: the sign-in also comes before connecting a tracker", () => {
+    const linear: ReadinessCheck = {
+      id: "credentials",
+      label: "Tracker credentials",
+      status: "action",
+      hint: "Run `devintern worker connect linear` (a Linear workspace admin approves)",
+      nextStep: linearReauthorizeStep(),
+    };
+    expect(readinessBlockers([linear, entitlement], undefined).map(({ text }) => text)).toEqual([
+      "Sign in: `devintern worker login github`",
+      "Connect Linear: run `devintern worker connect linear` (a Linear workspace admin approves)",
+    ]);
+  });
+
+  test("wizard blockers: failures keep their check label and stay apart from the steps", () => {
+    const failed: ReadinessCheck = {
+      id: "config",
+      label: "Workspace config",
+      status: "fail",
+      hint: "Fix it",
+    };
+    expect(readinessBlockers([failed, entitlement], undefined)).toEqual([
+      { text: "Workspace config: Fix it", action: false },
+      { text: "Sign in: `devintern worker login github`", action: true, signIn: true },
+    ]);
+  });
+
+  test("a connect step without a session gets a sign-in step first", () => {
+    const connect = readinessBlockers([{ ...repo, nextStep: githubAuthorizeStep() }], undefined);
+    const login = "devintern worker login github";
+    expect(withSessionSignIn(connect, login).map(({ text }) => text)).toEqual([
+      `Sign in: \`${login}\``,
+      connect[0].text,
+    ]);
+    // Setting a token needs no session.
+    const token = readinessBlockers([{ ...repo, hint: "Set GITHUB_TOKEN" }], undefined);
+    expect(withSessionSignIn(token, login)).toEqual(token);
   });
 
   test("doctor closing line numbers the steps without run-on text", () => {
