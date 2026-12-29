@@ -106,12 +106,32 @@ test("a dependency whose PR is already merged is not a wait", () => {
 });
 
 test("a stacked dependency merged into its base waits for the base's PR", () => {
+  // The gate names the base's key, which `ui` does not depend on directly.
   const tasks = [
     done("base", 1),
     { ...done("api", 2, "merged"), dependsOn: ["base"] },
-    pending("ui", ["api"], "local-api PR #1 not merged"),
+    pending("ui", ["api"], "local-base PR #1 not merged"),
   ];
   expect(summary(tasks)).toEqual([["base", ["ui"]]]);
+  expect(waitingReasonParts(tasks[2]!, tasks)).toEqual([
+    { text: "base " },
+    { text: "PR #1", prUrl: "https://github.com/a/web/pull/1" },
+    { text: " not merged" },
+  ]);
+});
+
+test("a PR without a recorded state counts as open, as the gate counts it", () => {
+  const api = done("api", 1);
+  const tasks = [
+    { ...api, result: { ...api.result, prState: undefined } },
+    pending("ui", ["api"], "local-api PR #1 not merged"),
+  ];
+  expect(summary(tasks)).toEqual([["api", ["ui"]]]);
+});
+
+test("a task key inside a branch name is left as it is", () => {
+  const tasks = [done("api", 1), pending("ui", ["api"], "merged into feature/local-api")];
+  expect(waitingReasonParts(tasks[1]!, tasks)).toEqual([{ text: "merged into feature/local-api" }]);
 });
 
 test("the reason uses plan-local ids and links the PR", () => {

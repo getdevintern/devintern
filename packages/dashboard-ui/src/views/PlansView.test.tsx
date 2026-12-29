@@ -239,6 +239,34 @@ test("the merge wait is above the task list, in the header count and the supervi
   expect(text).not.toContain("local-b");
 });
 
+test("with several merge waits the supervisor names the open PRs together", () => {
+  const view = mergeWaitPlan();
+  view.tasks.push(
+    {
+      localId: "e",
+      title: "Title e",
+      repo: "web",
+      dependsOn: [],
+      taskKey: "local-e",
+      status: "done",
+      result: { outcome: "pr_opened", prUrl: "https://github.com/a/web/pull/5", prState: "open" },
+    },
+    {
+      localId: "f",
+      title: "Title f",
+      repo: "web",
+      dependsOn: ["e"],
+      taskKey: "local-f",
+      status: "pending",
+      dependencyState: "waiting",
+      waitingReason: "local-e PR #5 not merged",
+    },
+  );
+  const html = renderDetail(view);
+  expect(html).toContain("Waiting for a merge: the plan continues once the open PRs are merged");
+  expect(html).not.toContain("Nothing needs it right now");
+});
+
 test("a completed plan has badges but no wait line or open count", () => {
   const view = mergeWaitPlan({ status: "completed" });
   view.tasks = view.tasks.slice(0, 3);

@@ -34,33 +34,36 @@ interface Mention {
   dependency: PlanTaskView;
   number?: number;
   /**
-   * The plan task whose PR is named: the dependency itself, or for a stacked
-   * dependency merged into its base's branch, the task that owns the base PR.
+   * The plan task whose PR is named: the mentioned task itself, or the one in its
+   * repo with that PR number.
    */
   owner?: PlanTaskView;
 }
 
-/** The dependencies a task's waiting reason names, and the text after the last one. */
+/**
+ * The plan tasks a task's waiting reason names, and the text after the last one.
+ * A reason can name a task outside `dependsOn`: the base a stacked dependency
+ * merged into, however far back in the stack.
+ */
 function readReason(
   task: PlanTaskView,
   tasks: readonly PlanTaskView[],
 ): { mentions: Mention[]; rest: string } {
   const reason = task.waitingReason ?? "";
-  const dependencies = new Map<string, PlanTaskView>();
+  const named = new Map<string, PlanTaskView>();
   for (const other of tasks) {
-    if (other.taskKey && task.dependsOn.includes(other.localId))
-      dependencies.set(other.taskKey, other);
+    if (other.taskKey) named.set(other.taskKey, other);
   }
-  if (dependencies.size === 0) return { mentions: [], rest: reason };
+  if (named.size === 0) return { mentions: [], rest: reason };
   // Longest first, so a key never matches the start of a longer one.
-  const keys = [...dependencies.keys()]
+  const keys = [...named.keys()]
     .sort((a, b) => b.length - a.length)
     .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const pattern = new RegExp(`(?<![\\w-])(${keys.join("|")})(?![\\w-])( PR #(\\d+)(?!\\d))?`, "g");
+  const pattern = new RegExp(`(?<![\\w/-])(${keys.join("|")})(?![\\w-])( PR #(\\d+)(?!\\d))?`, "g");
   const mentions: Mention[] = [];
   let end = 0;
   for (const match of reason.matchAll(pattern)) {
-    const dependency = dependencies.get(match[1]!)!;
+    const dependency = named.get(match[1]!)!;
     const number = match[3] === undefined ? undefined : Number(match[3]);
     const owns = (other: PlanTaskView) =>
       other.repo === dependency.repo &&
@@ -112,8 +115,9 @@ export function mergeWaits(tasks: readonly PlanTaskView[]): MergeWait[] {
   for (const task of tasks) {
     if (task.status !== "pending" || task.dependencyState !== "waiting" || task.blockedBy) continue;
     for (const { owner } of readReason(task, tasks).mentions) {
-      const prUrl = owner?.result?.prState === "open" ? owner.result.prUrl : undefined;
-      if (!owner || !prUrl) continue;
+      const { prUrl, prState } = owner?.result ?? {};
+      // Like the worker's gate, a PR without a recorded state counts as open.
+      if (!owner || !prUrl || prState === "merged" || prState === "closed") continue;
       const wait = waits.get(prUrl) ?? { prUrl, task: owner, waiting: [] };
       if (!wait.waiting.includes(task)) wait.waiting.push(task);
       waits.set(prUrl, wait);
