@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { WorkspaceScreen } from "@/views/WorkspaceView";
-import type { WorkspaceResponse } from "@/lib/api-workspace";
+import type { WorkspaceAutoMergeView, WorkspaceResponse } from "@/lib/api-workspace";
 import {
   CONFIG_PATH,
   okResponse,
@@ -260,4 +260,105 @@ test("SectionLink prevents navigation and scrolls instead", async () => {
   expect(prevented).toBe(true);
   expect(scrolled).toBe(true);
   expect(element.props.href).toBe("#ws-credentials");
+});
+
+function autoMerge(overrides: Partial<WorkspaceAutoMergeView> = {}): WorkspaceAutoMergeView {
+  return {
+    enabled: true,
+    method: "squash",
+    review: true,
+    recheckOnPush: false,
+    reviewLabel: "needs-human-review",
+    mergedLabel: "auto-merged",
+    builtinDenyPaths: [".github/**"],
+    safePaths: ["docs/**"],
+    denyPaths: ["src/billing/**"],
+    reviewPaths: ["**/AGENTS.md"],
+    policy: "standard",
+    requireChecks: false,
+    hasReviewInstructions: true,
+    hasRules: false,
+    repos: [],
+    ...overrides,
+  };
+}
+
+function renderAutoMerge(overrides: Partial<WorkspaceAutoMergeView> = {}): string {
+  return render(okResponse(workspaceConfig({ autoMerge: autoMerge(overrides) })));
+}
+
+test("auto-merge answers in order: left for a person, safe, reviewed, everything else", () => {
+  const html = renderAutoMerge();
+  expect(html).toContain('href="#ws-auto-merge"');
+  const order = [
+    "Always left for a person",
+    ".github/**",
+    "src/billing/**",
+    "Merges without an agent review",
+    "docs/**",
+    "Always reviewed by the agent",
+    "**/AGENTS.md",
+    "Everything else",
+    "Merge method",
+  ].map((text) => html.indexOf(text));
+  expect(order.every((position) => position >= 0)).toBe(true);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(html).not.toContain("Repositories with their own rules");
+});
+
+test("auto-merge without the agent review leaves everything else for a person", () => {
+  const html = renderAutoMerge({ review: false });
+  expect(html).toContain("Also left for a person");
+  expect(html).toContain("Left for a person: the agent review is off.");
+  expect(html).not.toContain("Review policy");
+});
+
+test("auto-merge off shows one line and the guide, with no path lists", () => {
+  for (const overrides of [{ enabled: false }, { automationsOnly: true }]) {
+    const html = renderAutoMerge(overrides);
+    expect(html).toContain("Auto-merge is off");
+    expect(html).toContain("pr-follow-up#auto-merging-safe-prs");
+    expect(html).not.toContain("src/billing/**");
+    expect(html).not.toContain("Always left for a person");
+  }
+});
+
+test("long path lists collapse behind a count", () => {
+  const html = renderAutoMerge({
+    denyPaths: Array.from({ length: 12 }, (_, index) => `deny-${index}/**`),
+  });
+  expect(html).toContain("deny-6/**");
+  expect(html).not.toContain("deny-7/**");
+  expect(html).toContain("Show 5 more");
+});
+
+test("a repository with its own rules shows what applies there", () => {
+  const rules = autoMerge({ denyPaths: ["infra/**"], hasRules: true, rulesFile: "/w/rules.md" });
+  const html = renderAutoMerge({
+    repos: [{ ...rules, name: "x-rep", overrides: ["deny paths"] }],
+  });
+  expect(html).toContain("Repositories with their own rules");
+  expect(html).toContain("Sets its own deny paths");
+  expect(html).toContain("infra/**");
+  expect(html).toContain("/w/rules.md");
+});
+
+test("the open PR limit shows the default and repositories with their own value", () => {
+  const config = workspaceConfig();
+  const html = render(
+    okResponse({
+      ...config,
+      defaults: { ...config.defaults, maxOpenPrs: 5 },
+      repos: config.repos.map((repo, index) => (index < 2 ? { ...repo, maxOpenPrs: index } : repo)),
+    }),
+  );
+  expect(html).toContain("5 per repository");
+  expect(html).toContain("devintern: No limit · x-rep: 1");
+});
+
+test("a response from an older worker renders without the auto-merge section", () => {
+  const html = render(okResponse());
+  expect(html).not.toContain("ws-auto-merge");
+  expect(html).toContain("Open PR limit");
+  expect(html).toContain("No limit");
 });
