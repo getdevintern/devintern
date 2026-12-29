@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "fs";
 import { isAbsolute, join, resolve } from "path";
+import { explainConfigLockPlaceholder } from "./config-lock-placeholder";
 import { executeGitCommandWithConfigLockRetry } from "./git-exec";
 import { Utils } from "./registry";
 import {
@@ -16,6 +17,7 @@ import {
   inheritedExcludesFileFrom,
   SANDBOX_PLACEHOLDER_PATHS,
 } from "./sandbox-placeholders";
+import { AUTO_WORKTREE_PRUNE_KEY } from "./shared-clone-git-env";
 
 /**
  * Point a linked review worktree's `core.hooksPath` at a private directory
@@ -246,7 +248,8 @@ export async function enableWorktreeConfig(
   );
 }
 
-const AUTO_WORKTREE_PRUNE_KEY = "maintenance.worktree-prune.auto";
+/** Clones whose pruning setting could not be written; each is reported once until it is. */
+const autoPruneWarned = new Set<string>();
 
 /**
  * Stop git's automatic maintenance from pruning worktrees in a shared clone.
@@ -260,20 +263,39 @@ const AUTO_WORKTREE_PRUNE_KEY = "maintenance.worktree-prune.auto";
  * DevIntern prunes under its own lock, so only this task is turned off and
  * repacking keeps running. Git versions without the task ignore the setting.
  *
- * Best-effort: without it the clone still works, only the race remains. The
- * write is skipped when the value is in place, for the reason given at
- * {@link enableWorktreeConfig}.
+ * DevIntern's own git commands carry the setting in their environment
+ * (`sharedCloneGitEnv`); this config entry covers git commands agents
+ * run. It is therefore best-effort: a sandbox placeholder on the lock is
+ * reported without trying, since no retry outlasts it, and the problem
+ * is reported once per clone until the write succeeds. The write is skipped when the value is in
+ * place, for the reason given at {@link enableWorktreeConfig}.
  */
 export async function disableAutoWorktreePrune(clonePath: string): Promise<void> {
   const current = await Utils.executeGitCommand(
     ["config", "--local", "--get", AUTO_WORKTREE_PRUNE_KEY],
     { cwd: clonePath },
   );
-  if (current.success && current.output.trim() === "0") return;
-  const set = await writeGitConfig(["config", "--local", AUTO_WORKTREE_PRUNE_KEY, "0"], clonePath);
-  if (!set.success) {
-    console.warn(`⚠️  Could not turn off automatic worktree pruning: ${set.error}`);
+  let problem: string | undefined;
+  if (!current.success || current.output.trim() !== "0") {
+    problem = explainConfigLockPlaceholder(join(clonePath, "config.lock"));
+    if (!problem) {
+      const set = await writeGitConfig(
+        ["config", "--local", AUTO_WORKTREE_PRUNE_KEY, "0"],
+        clonePath,
+      );
+      if (!set.success) problem = set.error || set.output || "git config failed";
+    }
   }
+  if (!problem) {
+    autoPruneWarned.delete(clonePath);
+    return;
+  }
+  if (autoPruneWarned.has(clonePath)) return;
+  autoPruneWarned.add(clonePath);
+  console.warn(
+    `⚠️  Could not turn off automatic worktree pruning in the config of ${clonePath}. ` +
+      `DevIntern's own git commands still run with it off; git commands agents run do not. ${problem}`,
+  );
 }
 
 /**

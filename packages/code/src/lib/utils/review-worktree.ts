@@ -737,7 +737,7 @@ async function createReviewWorktree(
     }
 
     if (!createResult.success) {
-      const placeholder = describeConfigLockPlaceholder(createResult);
+      const placeholder = describeConfigLockPlaceholder(createResult, repoOpts?.cwd);
       return {
         success: false,
         error: `Failed to create worktree: ${createResult.error || createResult.output}${placeholder ? `\n${placeholder}` : ""}`,
