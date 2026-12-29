@@ -44,8 +44,10 @@ import {
   deleteProcessedEvent,
   hasProcessedEvent,
   insertProcessedEvent,
+  insertRegressionEvent,
   latestProcessedEventAt,
 } from "./webhook-queue-processed-events";
+import type { RegressionClaim } from "./webhook-queue-processed-events";
 import {
   deleteActiveHarness,
   deleteRateLimit,
@@ -305,10 +307,16 @@ export class WebhookQueue {
    * is safe when multiple queue connections race for the same event. Only the
    * connection that inserts the row owns the claim and may dispatch work.
    *
+   * @param processedAt - Handling time to record; now by default
    * @returns `true` when this call acquired the claim
    */
-  tryMarkProcessed(source: string, externalId: string): boolean {
-    return insertProcessedEvent(this.db, source, externalId);
+  tryMarkProcessed(source: string, externalId: string, processedAt?: number): boolean {
+    return insertProcessedEvent(this.db, source, externalId, processedAt);
+  }
+
+  /** {@link tryMarkProcessed} for a regression, refused when it is already handled. */
+  tryMarkRegression(source: string, claim: RegressionClaim): boolean {
+    return insertRegressionEvent(this.db, source, claim);
   }
 
   /** When an id, or any `<externalId><suffix>…` id, was last recorded as handled (epoch ms). */
