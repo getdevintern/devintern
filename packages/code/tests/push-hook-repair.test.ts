@@ -7,7 +7,15 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { getHarness, UsageLimitError } from "@devintern/agent-harness";
@@ -406,6 +414,26 @@ describe("repairFingerprint", () => {
     expect(repairFingerprint(work)).toBe(clean);
     git(work, "commit -q --amend -m reworded");
     expect(repairFingerprint(work)).not.toBe(clean);
+  });
+
+  test("sees a same-size edit made in the second the index was written", () => {
+    // Timestamps are pinned so the race does not depend on the clock. ctime
+    // cannot be pinned, so git is told to ignore it.
+    const second = new Date("2020-01-01T00:00:00Z");
+    const file = join(work, "code.txt");
+    git(work, "config core.trustctime false");
+    utimesSync(file, second, second);
+    git(work, "update-index --refresh");
+    utimesSync(join(work, ".git/index"), second, second);
+    const index = readFileSync(join(work, ".git/index"));
+    const before = repairFingerprint(work);
+    expect(repairFingerprint(work)).toBe(before);
+
+    writeFileSync(file, "WORK\n");
+    utimesSync(file, second, second);
+
+    expect(repairFingerprint(work)).not.toBe(before);
+    expect(readFileSync(join(work, ".git/index"))).toEqual(index);
   });
 
   test("is undefined outside a repository", () => {
