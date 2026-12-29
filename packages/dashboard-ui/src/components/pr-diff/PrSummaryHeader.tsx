@@ -8,7 +8,7 @@ import { formatRunOrigin } from "@/lib/run-origin";
 import { outcomeReasonText } from "@/lib/run-outcome";
 import { cn, formatAgo } from "@/lib/utils";
 import { ICON_TONES, PANEL_ICONS, PANEL_TONES } from "@/views/run-detail/panel-tones";
-import { PrStateLabel } from "@/views/run-detail/PullRequest";
+import { PrStateLabel } from "@/components/PrStateLabel";
 
 interface PathLinks {
   /** Paths of the files in the diff; empty until it has loaded. */
