@@ -1301,6 +1301,41 @@ describe("runWorkerInit", () => {
       expect(actions).not.toContain("linear-oauth-start");
     });
 
+    test.each([
+      ["without --no-relay", false, ""],
+      ["with --no-relay", true, " --no-relay"],
+    ])("sign-in commands %s keep the relay choice", async (_name, noRelay, suffix) => {
+      const signInCommand = `devintern worker login --workspace ${path.join(workspaceDir, "workspace.toml")} github${suffix}`;
+      const checkAutomationLicense = async () => "No automation license found.";
+
+      // Signed in, license check failed: the hint names the command.
+      await runWorkerInit(
+        deps(["status=todo"], {
+          noRelay,
+          checkAutomationLicense,
+          getUser: async () => ({ id: "u1", email: "me@x.test" }),
+          connectRelay: async () => true,
+        }),
+      );
+      const all = logs.join("\n");
+      expect(all).toContain("The worker will not start until this is done:");
+      expect(all).toContain(`run \`${signInCommand}\` to begin your`);
+
+      // Signed out: the sign-in prompt names it for a skipped sign-in.
+      const skipCommands: string[] = [];
+      await runWorkerInit(
+        deps(["status=todo"], {
+          noRelay,
+          checkAutomationLicense,
+          signIn: async (_projectRoot, _workspaceDir, skipCommand) => {
+            skipCommands.push(skipCommand);
+            throw new LoginSkippedError();
+          },
+        }),
+      );
+      expect(skipCommands).toEqual([signInCommand]);
+    });
+
     test("--no-relay keeps the sign-in but does not pair", async () => {
       const result = await runWorkerInit(
         deps(["status=todo"], {

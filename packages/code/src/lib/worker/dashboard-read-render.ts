@@ -602,18 +602,19 @@ export function renderLogs(
   if (!body.available) {
     return `No worker log files found (looked in: ${body.sources.map((source) => source.path).join(", ") || "-"}).`;
   }
+  // An unreadable file must not pass for a log without errors.
+  const unreadable = body.sources
+    .filter((source) => source.error)
+    .map((source) => `Could not read ${source.path}: ${source.error}`);
   if (body.entries.length === 0) {
-    // An unreadable file must not pass for a log without errors.
-    const unreadable = body.sources.filter((source) => source.error);
-    return [
-      `No ${EMPTY_LOG_NOUNS[level]} in the recent log.`,
-      ...unreadable.map((source) => `Could not read ${source.path}: ${source.error}`),
-    ].join("\n");
+    // Nor must a partly read one.
+    const unread = body.truncated ? ["(older entries were not read)"] : [];
+    return [`No ${EMPTY_LOG_NOUNS[level]} in the recent log.`, ...unread, ...unreadable].join("\n");
   }
   const lines = body.entries.map((entry) => {
     const run = entry.runId === undefined ? "" : ` [run ${entry.runId}]`;
     return `${formatTime(entry.timestamp)}  ${entry.level.padEnd(5)} ${entry.message}${run}`;
   });
   if (body.truncated) lines.unshift("(older entries omitted)");
-  return lines.join("\n");
+  return [...lines, ...unreadable].join("\n");
 }

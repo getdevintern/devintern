@@ -869,6 +869,11 @@ for (const scenario of ["default", "busy dashboard port", "--no-relay"] as const
               },
             );
             expect(run.exitCode, run.output).toBe(2);
+            const skipCommand = run.output.match(
+              /Press Enter to skip and sign in later with `([^`]+)`/,
+            )?.[1];
+            expect(skipCommand, run.output).toBeDefined();
+            expect(skipCommand?.endsWith(" --no-relay")).toBe(scenario === "--no-relay");
             const lines = closingLines(run.output);
             const closing = lines.join("\n");
             expect(closing).toContain("👉 Worker setup saved. One step left: sign in to begin");

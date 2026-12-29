@@ -39,7 +39,8 @@
  * A regression is modelled like Sentry reports it: the list row's `substatus`
  * ({@link FakeSentryServer.updateIssue}) plus a `set_regression` entry in the
  * issue-details `activity` array ({@link FakeSentryServer.addRegression}).
- * {@link FakeSentryServer.issueDetailsRequestCount} counts the details reads.
+ * {@link FakeSentryServer.issueDetailsRequestCount} counts the details reads,
+ * and {@link FakeSentryServer.setIssueDetailsFailure} makes them fail.
  */
 
 /** Issue fields the product reads from a Sentry issue-list row. */
@@ -180,6 +181,7 @@ export class FakeSentryServer {
   private readonly authorizationHeaders: Array<string | null> = [];
   private rejectedAuth = 0;
   private issueListFailure: FakeSentryIssueListFailure | undefined;
+  private issueDetailsFailure: number | undefined;
   private readonly listAttempts: FakeSentryIssueListAttempt[] = [];
   private readonly comments: FakeSentryComment[] = [];
   private readonly attempts: FakeSentryCommentAttempt[] = [];
@@ -317,6 +319,11 @@ export class FakeSentryServer {
       }
     }
     this.issueListFailure = failure === undefined ? undefined : { ...failure };
+  }
+
+  /** Answer later issue-details reads with `status`, or normally again with `undefined`. */
+  setIssueDetailsFailure(status: number | undefined): void {
+    this.issueDetailsFailure = validRejection(status);
   }
 
   /** Every issue-list request the fake answered (any status), oldest first. */
@@ -484,6 +491,9 @@ export class FakeSentryServer {
         path,
         `unexpected organization "${organization}" or issue id "${issueId}"`,
       );
+    }
+    if (this.issueDetailsFailure !== undefined) {
+      return json({ detail: rejectionDetail(this.issueDetailsFailure) }, this.issueDetailsFailure);
     }
     return json({
       ...issuePayload(issue),

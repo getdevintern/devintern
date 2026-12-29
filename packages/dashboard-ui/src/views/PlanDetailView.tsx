@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
 import { PrStateLabel } from "@/components/PrStateLabel";
 import { EmptyState, StatusPill } from "@/components/shared";
+import { DraftActions } from "@/components/plans/DraftActions";
 import { MergeWaits } from "@/components/plans/MergeWaits";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
 import { PrLink } from "@/components/plans/PrLink";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
+import { TaskBrief } from "@/components/plans/TaskBrief";
 import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
@@ -29,6 +31,7 @@ import {
   dismissQuestion,
   cancelPlan,
   dependencyOutline,
+  enqueuePlan,
   instructSupervisor,
   pausePlan,
   planUrl,
@@ -197,6 +200,7 @@ function TaskRow({
         <InterfaceBlock key={review.with} review={review} />
       ))}
       <TaskResolution questions={questions} decisions={task.decisions ?? []} />
+      {task.brief ? <TaskBrief title={task.title} brief={task.brief} /> : null}
     </li>
   );
 }
@@ -204,6 +208,9 @@ function TaskRow({
 /** The plan page body: goal, contract, tasks, and the event timeline. */
 export function PlanDetail({
   plan,
+  onEnqueue,
+  enqueuing,
+  enqueueError,
   onCancel,
   onTogglePause,
   onAnswer,
@@ -214,6 +221,10 @@ export function PlanDetail({
   cancelHint,
 }: {
   plan: PlanView;
+  /** Enqueue the plan; offered on a draft. */
+  onEnqueue?: () => void;
+  enqueuing?: boolean;
+  enqueueError?: string | null;
   onCancel?: () => void;
   /** Pause the supervisor, or resume it when the plan is paused. */
   onTogglePause?: () => void;
@@ -225,7 +236,7 @@ export function PlanDetail({
   cancelDisabled?: boolean;
   cancelHint?: string;
 }) {
-  const open = plan.status === "draft" || plan.status === "active";
+  const draft = plan.status === "draft";
   const waits = mergeWaits(plan.tasks);
   const openPrs = plan.status === "completed" ? 0 : openPrCount(plan.tasks);
   return (
@@ -240,7 +251,7 @@ export function PlanDetail({
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
           <AskAboutPlan planId={plan.id} title={plan.title} />
-          {open && onCancel ? (
+          {plan.status === "active" && onCancel ? (
             <Button
               type="button"
               size="sm"
@@ -254,6 +265,18 @@ export function PlanDetail({
           ) : null}
         </div>
       </header>
+      {draft ? (
+        <DraftActions
+          taskCount={plan.tasks.length}
+          warnings={plan.warnings}
+          onEnqueue={onEnqueue}
+          onCancel={onCancel}
+          enqueuing={enqueuing}
+          disabled={cancelDisabled}
+          hint={cancelHint}
+          error={enqueueError}
+        />
+      ) : null}
       <MergeWaits waits={waits} />
       {plan.status === "active" ? (
         <SupervisorPanel
@@ -295,7 +318,7 @@ export function PlanDetail({
           {plan.contract}
         </MarkdownText>
       </details>
-      {plan.warnings.length > 0 ? (
+      {!draft && plan.warnings.length > 0 ? (
         <ul aria-label="Warnings" className="space-y-1 text-xs text-warning">
           {plan.warnings.map((warning) => (
             <li key={warning}>
@@ -344,16 +367,38 @@ export function PlanDetail({
   );
 }
 
+/** The enqueue request of this page; a successful one stays `pending`. */
+type EnqueueState = { kind: "idle" } | { kind: "pending" } | { kind: "failed"; error: string };
+
 function LivePlan({ planId }: { planId: string }) {
   const { data, error, loading, refresh } = usePoll<PlanView>(planUrl(planId), POLL_MS);
   const gate = useAccessGate("act");
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enqueue, setEnqueue] = useState<EnqueueState>({ kind: "idle" });
+  const enqueueSent = useRef(false);
   if (error && !data) return <EmptyState title="Could not load the plan" body={error} />;
   if (loading && !data) return <p className="text-sm text-muted-foreground">Loading plan…</p>;
   if (!data) return null;
+  const submitEnqueue = async () => {
+    // Two presses can arrive before the disabled button renders.
+    if (enqueueSent.current) return;
+    enqueueSent.current = true;
+    setNotice(null);
+    setEnqueue({ kind: "pending" });
+    const result = await enqueuePlan(planId);
+    if (result.ok) {
+      // Stays pending: the draft is shown until the refresh lands.
+      setNotice(result.message);
+    } else {
+      setEnqueue({ kind: "failed", error: result.error });
+      enqueueSent.current = false;
+    }
+    refresh();
+  };
   const cancel = async () => {
     setBusy(true);
+    setEnqueue({ kind: "idle" });
     const result = await cancelPlan(planId);
     setNotice(result.ok ? result.message : `Could not cancel: ${result.error}`);
     setBusy(false);
@@ -390,6 +435,9 @@ function LivePlan({ planId }: { planId: string }) {
   return (
     <PlanDetail
       plan={data}
+      onEnqueue={() => void submitEnqueue()}
+      enqueuing={enqueue.kind === "pending"}
+      enqueueError={enqueue.kind === "failed" ? enqueue.error : null}
       onCancel={() => void cancel()}
       onTogglePause={() => void togglePause()}
       onAnswer={answer}
@@ -411,5 +459,5 @@ export function PlanDetailView({ planId }: { planId: string }) {
       />
     );
   }
-  return <LivePlan planId={planId} />;
+  return <LivePlan key={planId} planId={planId} />;
 }

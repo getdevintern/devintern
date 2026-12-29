@@ -165,7 +165,8 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
     } else if (run.user || process.env.LICENSE_KEY) {
       // Otherwise signing in is a numbered step of the closing summary.
       say("   The worker will not start until this is done:");
-      say(`   run \`${workerSignInCommand(workspaceDir)}\` to begin your ${WORKER_PILOT_OFFER},`);
+      const signIn = workerSignInCommand(workspaceDir, { noRelay: run.deps.noRelay });
+      say(`   run \`${signIn}\` to begin your ${WORKER_PILOT_OFFER},`);
       say(
         "   or, with a paid license, set LICENSE_KEY in the workspace .env (https://devintern.com/pricing).",
       );
@@ -182,7 +183,10 @@ export async function licenseStep(run: SetupRun): Promise<boolean> {
   return true;
 }
 
-/** Say how to pair later, unless the closing summary lists the sign-in that does it. */
+/**
+ * Say how to pair later, unless the closing summary lists the sign-in that does
+ * it. Not reached with `--no-relay`, so the command never carries that flag.
+ */
 function noteRelayNeedsSignIn(run: PromptRun): void {
   if (signInListedAtEnd(run)) return;
   run.log(
@@ -322,12 +326,13 @@ export async function workspaceSignedIn(workspaceDir: string): Promise<boolean> 
 
 async function defaultSignIn(
   _projectRoot: string,
-  workspaceDir?: string,
+  workspaceDir: string | undefined,
+  skipCommand: string,
 ): Promise<InitUserLike | null> {
   // The step says "Sign in with GitHub": no method question.
   const resolved = extractLoginFromArgv(process.argv) ?? { method: "github" as const };
   return login(workerAuthConfig(workspaceDir), resolved, {
-    skipCommand: workerSignInCommand(workspaceDir),
+    skipCommand,
   });
 }
 
@@ -364,7 +369,8 @@ export async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<
   const signIn = ctx.deps.signIn ?? defaultSignIn;
   void trackFunnelStep("sign_in", { result: "started" });
   try {
-    const user = await ctx.guard(signIn(ctx.projectRoot, workspaceDir));
+    const skipCommand = workerSignInCommand(workspaceDir, { noRelay: ctx.deps.noRelay });
+    const user = await ctx.guard(signIn(ctx.projectRoot, workspaceDir, skipCommand));
     if (user) {
       ctx.user = user;
       ctx.log(`✅ Signed in as ${user.email || user.id}.`);

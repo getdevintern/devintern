@@ -10,7 +10,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dashboardBaseUrl, waitForDashboardHealth } from "../../helpers/dashboard";
+import { dashboardBaseUrl, readQueueRows, waitForDashboardHealth } from "../../helpers/dashboard";
 import { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import { checkedCommand } from "../../helpers/process";
 import { freePort } from "../../helpers/webhook-server";
@@ -255,6 +255,76 @@ test.skipIf(!existsSync(cliPath))(
         await sentry.cleanup();
       } finally {
         await worker.dispose();
+      }
+    }
+  },
+  180_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "a Sentry regression whose details cannot be read is checked again later and runs once",
+  async () => {
+    const sentry = new FakeSentryServer({
+      issue: { id: ISSUE_ID, shortId: SHORT_ID, substatus: "ongoing" },
+    });
+    let worker: WorkerFixture | undefined;
+    try {
+      const token = `sentry-e2e-${crypto.randomUUID()}`;
+      const port = await freePort();
+      worker = new WorkerFixture({
+        rootPrefix: "devintern-e2e-sentry-regression-read-",
+        workspaceTomlExtra: monitorConfig(sentry.url),
+        dashboard: { port, tailscaleAutodetect: false },
+      });
+      worker.env.SENTRY_AUTH_TOKEN = token;
+      const s = scenario(worker, sentry, port, [token]);
+      const { dbPath } = worker;
+      const claims = () =>
+        readQueueRows<{ external_id: string }>(
+          dbPath,
+          "processed_events",
+          "SELECT external_id FROM processed_events WHERE source = 'errors:sentry:sentry' ORDER BY processed_at",
+        ).map((row) => row.external_id);
+      await worker.prepare();
+      await startWorker(s);
+      await waitForSucceededRuns(s, 1);
+      expect(claims(), s.diagnostics()).toEqual([`issue:${ISSUE_ID}`]);
+
+      sentry.setIssueDetailsFailure(500);
+      const at = await regress(s);
+      await worker.waitForOutput(
+        /could not check for a regression for E2E-4501: Sentry API error \(HTTP 500\)[^\n]*It will be checked again on a later poll\./,
+        30_000,
+        "the failed regression check",
+      );
+      // Later polls read the details again, and still neither run nor claim.
+      const failedReads = sentry.issueDetailsRequestCount(ISSUE_ID);
+      await waitForMorePolls(s);
+      expect(sentry.issueDetailsRequestCount(ISSUE_ID), s.diagnostics()).toBeGreaterThan(
+        failedReads,
+      );
+      expect(errorMonitorRuns(worker), s.diagnostics()).toHaveLength(1);
+      expect(claims(), s.diagnostics()).toEqual([`issue:${ISSUE_ID}`]);
+
+      sentry.setIssueDetailsFailure(undefined);
+      const runs = await waitForSucceededRuns(s, 2);
+      expect(
+        runs.map((run) => run.task_key),
+        s.diagnostics(),
+      ).toEqual([TASK_KEY, regressionTaskKey(at)]);
+      await waitForMorePolls(s, 4);
+      expect(errorMonitorRuns(worker), s.diagnostics()).toHaveLength(2);
+      expect(claims(), s.diagnostics()).toEqual([
+        `issue:${ISSUE_ID}`,
+        `issue:${ISSUE_ID}@regressed:${Date.parse(at)}`,
+      ]);
+      expect(sentry.unexpectedRequests, s.diagnostics()).toEqual([]);
+      await assertNoSecrets(s);
+    } finally {
+      try {
+        await sentry.cleanup();
+      } finally {
+        await worker?.dispose();
       }
     }
   },
