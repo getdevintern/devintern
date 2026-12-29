@@ -741,3 +741,53 @@ test("Needs you lists the top high-severity rows with their counts and an inbox 
   expect(html).toContain("View all 7");
   expect(html).toContain('href="#/inbox"');
 });
+
+test("counts open suggestions and lists the first three, tasks first", () => {
+  const item = (runId: number, kind: "task" | "note", title: string) => ({
+    runId,
+    id: `${runId}-0`,
+    kind,
+    title,
+    body: "Evidence.",
+    repo: "acme/web",
+    status: "open" as const,
+    startedAt: NOW - HOUR,
+  });
+  const html = renderToStaticMarkup(
+    createElement(OverviewScreen, {
+      overview: overview(),
+      workerInfo,
+      suggestions: {
+        suggestions: [
+          item(4, "note", "A note"),
+          item(3, "task", "First task"),
+          item(2, "task", "Second task"),
+          item(1, "note", "Older note"),
+        ],
+        total: 7,
+      },
+      now: NOW,
+    }),
+  );
+
+  expect(html).toContain("Suggestions · 7");
+  expect(html).toContain("View all 7");
+  expect(html).toContain('href="#/inbox"');
+  expect(html).toContain('href="#/runs/3"');
+  expect(html).not.toContain("Older note");
+  expect(html.indexOf("First task")).toBeLessThan(html.indexOf("Second task"));
+  expect(html.indexOf("Second task")).toBeLessThan(html.indexOf("A note"));
+});
+
+test("leaves suggestions off the overview when none are open", () => {
+  const html = renderToStaticMarkup(
+    createElement(OverviewScreen, {
+      overview: overview(),
+      workerInfo,
+      suggestions: { suggestions: [], total: 0 },
+      now: NOW,
+    }),
+  );
+
+  expect(html).not.toContain("Suggestions");
+});

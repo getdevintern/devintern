@@ -8,6 +8,10 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, X } from "lucide-react";
 
 import { NOTIFICATION_POLL_MS } from "@/components/notifications/NotificationBell";
+import {
+  consumeSuggestionsFocus,
+  INBOX_SUGGESTIONS_HEADING_ID as HEADING_ID,
+} from "@/components/overview/focus";
 import { StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { usePoll } from "@/lib/api";
@@ -23,8 +27,6 @@ import {
   SuggestionActions,
   useSuggestionAccess,
 } from "@/views/run-detail/Suggestions";
-
-const HEADING_ID = "inbox-suggestions-heading";
 
 /** Finger-sized on phones, the usual small button from 640px up. */
 const TOUCH_BUTTON = "h-10 px-3.5 sm:h-7 sm:px-2.5";
@@ -253,7 +255,14 @@ function NoticeBar({
 }
 
 /** Renders nothing while there are no open suggestions and nothing to confirm. */
-export function InboxSuggestions({ now }: { now: number }) {
+export function InboxSuggestions({
+  now,
+  listReady,
+}: {
+  now: number;
+  /** The notifications above have loaded, so a scroll to this section stays put. */
+  listReady: boolean;
+}) {
   const { data, refresh } = usePoll<OpenSuggestionsResponse>(
     OPEN_SUGGESTIONS_URL,
     NOTIFICATION_POLL_MS,
@@ -275,6 +284,12 @@ export function InboxSuggestions({ now }: { now: number }) {
   const rows = listed.filter((suggestion) => !handledKeys.includes(keyOf(suggestion)));
   const total = (data?.total ?? 0) - (listed.length - rows.length);
   const hidden = total - rows.length;
+
+  // Arriving from the Overview's "View all".
+  const shown = listReady && total > 0;
+  useEffect(() => {
+    if (shown) consumeSuggestionsFocus();
+  }, [shown]);
 
   // Actions finish after later renders; read the list as it is by then.
   const latest = useRef({ data, rows });
