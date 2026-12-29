@@ -24,6 +24,7 @@ const CAUSE_PATTERNS = [
   /^\s*[✕✗✘✖×⨯]\s/,
   /^\s*● (?!Console$)/,
   /^\s*(--- FAIL:|FAIL(ED)?\s)/,
+  /^=== FAIL: /, // gotestsum
   /^test .+ \.\.\. FAILED$/, // cargo
   // Compiler and linter diagnostics.
   /\berror TS\d+/,
@@ -49,6 +50,8 @@ const GENERIC_PATTERNS = [
   /^\s*(Test Suites|Test Files|Tests):?\s+[1-9]\d* failed\b/,
   // A failing file or package, not what failed in it (vitest adds ` > test`).
   /^\s*FAIL\s(?!.* > |.*::)/,
+  // gotestsum's failing package, two spaces after the glyph.
+  /^\s*✖\s{2}\S+$/,
   // Jest's crashed suite; the error under it is what identifies it.
   /^\s*● Test suite failed to run$/,
   // ESLint's total, and cargo's closing lines.
@@ -74,6 +77,21 @@ const RUSTC_POSITION = /^\s+-->\s/;
 const OXLINT_MESSAGE = /^\s*×\s/;
 const OXLINT_POSITION = /^\s*╭─\[/;
 const JEST_SUITE_ERROR = /^\s*● Test suite failed to run$/;
+
+/**
+ * For a file it cannot parse, Jest prints the same explanation every time; the
+ * error is between `Details:` and the stack trace.
+ */
+const JEST_UNPARSED = /^\s*Jest encountered an unexpected token$/;
+const JEST_DETAILS = /^\s*Details:$/;
+const JEST_DETAILS_END = /^\s+at\s|^\s*●|^(Test Suites:|Tests:|FAIL\s|PASS\s)/;
+/** Carets and the unmarked context lines of a code frame. */
+const CODE_FRAME_NOISE = /^[\s|^]*$|^\s*\d+ \|/;
+/** The number of the marked line in a code frame. */
+const CODE_FRAME_NUMBER = /^>\s*\d+ \|/;
+
+/** Jest puts this before the source of line 1 when nothing transforms the file. */
+const JEST_WRAPPER = /^\(\{"Object\.<anonymous>":function\([^)]*\)\{/;
 
 /** Mask timestamps, positions, durations, temp paths and ids; keep the message. */
 function maskLine(line: string): string {
@@ -133,7 +151,36 @@ function openAfter(line: string, open: string | undefined): string | undefined {
 function completedCause(line: string, open: string | undefined): string | undefined {
   if (open === undefined || line === "") return undefined;
   if (OXLINT_MESSAGE.test(open) && !OXLINT_POSITION.test(line)) return undefined;
+  if (JEST_UNPARSED.test(line)) return undefined;
   return `${open} ${line.trim()}`;
+}
+
+/**
+ * One cause for each file Jest could not parse: the error and the marked source
+ * lines. A suite whose details are missing states none.
+ */
+function jestParseErrors(lines: string[]): string[] {
+  const causes: string[] = [];
+  let step: "explanation" | "details" | undefined;
+  let error: string[] = [];
+  const close = () => {
+    if (error.length > 0) causes.push(`● Test suite failed to run ${error.join(" ")}`);
+    step = undefined;
+    error = [];
+  };
+  for (const line of lines) {
+    if (step === "details" && JEST_DETAILS_END.test(line)) close();
+    if (JEST_UNPARSED.test(line)) {
+      close();
+      step = "explanation";
+    } else if (step === "explanation" && JEST_DETAILS.test(line)) {
+      step = "details";
+    } else if (step === "details" && !CODE_FRAME_NOISE.test(line)) {
+      error.push(line.trim().replace(CODE_FRAME_NUMBER, "> |").replace(JEST_WRAPPER, ""));
+    }
+  }
+  close();
+  return causes;
 }
 
 /** How often each cause line occurs in a job log. */
@@ -144,13 +191,14 @@ function causeLines(log: string): Map<string, number> {
   };
   let heading: string | undefined;
   let open: string | undefined;
-  for (const raw of stripAnsi(log).split(/\r?\n/)) {
-    const line = maskLine(raw);
+  const lines = stripAnsi(log).split(/\r?\n/).map(maskLine);
+  for (const line of lines) {
     heading = headingAfter(line, heading);
     count(causeOf(line, heading));
     count(completedCause(line, open));
     open = openAfter(line, open);
   }
+  for (const cause of jestParseErrors(lines)) count(cause);
   return counts;
 }
 

@@ -127,6 +127,50 @@ describe("compareFailureCauses", () => {
   const crashed = (error: string) =>
     `FAIL src/a.test.js\n  ● Test suite failed to run\n\n    ${error}\n\nTest Suites: 1 failed, 1 total`;
   const later = { passed: 9, time: "1.2 s" };
+  /** Jest 29's output for a file it cannot parse, with the explanation and stack shortened. */
+  const unparsed = (details: string) =>
+    [
+      "FAIL src/a.test.js",
+      "  ● Test suite failed to run",
+      "",
+      "    Jest encountered an unexpected token",
+      "",
+      "    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax.",
+      "",
+      "    Here's what you can do:",
+      "     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript",
+      "",
+      "    Details:",
+      "",
+      details,
+      "",
+      "      at Parser.toParseError [as raise] (node_modules/@babel/parser/src/tokenizer/index.ts:1564:19)",
+      "",
+      "Test Suites: 1 failed, 1 total",
+      "Tests:       0 total",
+    ].join("\n");
+  const babel = (file: string, source: string, line = 1) =>
+    unparsed(
+      `    SyntaxError: /home/runner/work/a/a/src/${file}: Unexpected token (${line}:6)\n\n` +
+        `    > ${line} | ${source}\n        |       ^\n      ${line + 1} |`,
+    );
+  const untransformed = (source: string, message: string, line = 1) =>
+    unparsed(
+      `    /home/runner/work/a/a/src/a.js:${line}\n    ${source}\n          ^^^^^^\n\n` +
+        `    SyntaxError: ${message}`,
+    );
+  const IMPORT = "Cannot use import statement outside a module";
+  const WRAPPER =
+    '({"Object.<anonymous>":function(module,exports,require,__dirname,__filename,jest){';
+  const gotestsum = (names: string[], time = "12ms") =>
+    [
+      `✖  pkg (${time})`,
+      "",
+      "=== Failed",
+      ...names.map((name) => `=== FAIL: pkg ${name} (0.00s)\n    a_test.go:9: wrong`),
+      "",
+      `DONE 3 tests, ${names.length} failures in 0.5s`,
+    ].join("\n");
 
   test.each([
     [
@@ -158,8 +202,32 @@ describe("compareFailureCauses", () => {
     [
       "a crashed Jest suite",
       crashed("Cannot find module './own' from 'src/a.test.js'"),
-      crashed("SyntaxError: src/a.js: Unexpected token (3:5)"),
-      crashed("SyntaxError: src/a.js: Unexpected token (8:1)"),
+      crashed("Cannot find module './base' from 'src/a.test.js'"),
+      crashed("Cannot find module './base' from 'src/a.test.js'"),
+    ],
+    [
+      "a syntax error in another file",
+      babel("y.js", "const = 3;"),
+      babel("x.js", "const = 3;"),
+      babel("x.js", "const = 3;", 8),
+    ],
+    [
+      "another syntax error in the same file",
+      babel("x.js", "function ( {"),
+      babel("x.js", "const = 3;"),
+      babel("x.js", "const = 3;", 8),
+    ],
+    [
+      "an untransformed syntax error",
+      untransformed("const = 3;", "Unexpected token '='"),
+      untransformed(`${WRAPPER}import a from "./b";`, IMPORT),
+      untransformed('import a from "./b";', IMPORT, 8),
+    ],
+    [
+      "a gotestsum test",
+      gotestsum(["TestOwn"]),
+      gotestsum(["TestBase"]),
+      gotestsum(["TestBase"], "1.5s"),
     ],
   ])("%s of its own is not inherited", (_name, ours, base, inherited) => {
     expect(compare(ours, base)).toBe("different");
@@ -172,6 +240,8 @@ describe("compareFailureCauses", () => {
     goBuild([]),
     "FAIL\texample.com/pkg\t0.01s",
     "FAIL src/a.test.js\n  ● Test suite failed to run",
+    "FAIL src/a.test.js\n  ● Test suite failed to run\n\n    Jest encountered an unexpected token",
+    "✖  pkg (12ms)",
   ])("a failing file or package alone is never a match: %s", (log) => {
     expect(compare(log, log)).toBe("unsure");
   });
