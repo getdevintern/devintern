@@ -17,11 +17,13 @@ const REVIEW_LABELS: Record<NonNullable<PrComment["reviewState"]>, string> = {
 /** More comments than this start collapsed, so the changes stay near the top. */
 const OPEN_COMMENTS_LIMIT = 2;
 
-/** Text from the code host, as sanitized markdown (no raw HTML or images). */
+/** Text from the code host, as sanitized markdown (no raw HTML; images are links). */
 function Body({ text }: { text: string }) {
   return (
     <RenderBoundary key={text} fallback="Could not render this text.">
-      <MarkdownText className="prd-markdown">{text}</MarkdownText>
+      <MarkdownText codeHost className="prd-markdown">
+        {text}
+      </MarkdownText>
     </RenderBoundary>
   );
 }

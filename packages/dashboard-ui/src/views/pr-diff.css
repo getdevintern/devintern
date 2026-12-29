@@ -148,14 +148,14 @@
   background: var(--card);
 }
 
-.prd-panel summary {
+.prd-panel > summary {
   cursor: pointer;
   padding: 6px 12px;
   font-size: 0.8125rem;
   font-weight: 500;
 }
 
-.prd-panel[open] summary {
+.prd-panel[open] > summary {
   border-bottom: 1px solid var(--border);
 }
 
@@ -165,6 +165,28 @@
   padding: 8px 12px;
   overflow-wrap: anywhere;
   font-size: 0.8125rem;
+}
+
+/* A `<details>` block written in a description or comment. */
+.prd-markdown details {
+  margin: 8px 0;
+}
+
+.prd-markdown summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  color: var(--muted-foreground);
+}
+
+.prd-markdown summary:hover {
+  color: var(--foreground);
+}
+
+.prd-markdown details > div {
+  margin-top: 4px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border);
 }
 
 .prd-comment + .prd-comment {

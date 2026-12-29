@@ -12,6 +12,8 @@ import type { Components, Options } from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 
+import { remarkFolds, remarkImageLinks } from "@/lib/markdown-code-host";
+import type { MdastNode } from "@/lib/markdown-code-host";
 import { cn } from "@/lib/utils";
 
 /** Same rule as the previous hand-rolled renderer: http(s) or relative only. */
@@ -233,8 +235,6 @@ export function Markdown({ children }: { children: string }) {
   );
 }
 
-type MdastNode = { type: string; value?: string; children?: MdastNode[] };
-
 /** Show HTML-looking text (`List<string>`, `<repo>`) literally; comments stay hidden. */
 function remarkLiteralHtml() {
   const visit = (node: MdastNode): void => {
@@ -245,7 +245,7 @@ function remarkLiteralHtml() {
       }
       const text = { type: "text", value: child.value };
       // A block of HTML needs its own paragraph to keep it apart from its neighbors.
-      return ["root", "blockquote", "listItem"].includes(node.type)
+      return ["root", "blockquote", "listItem", "foldBody"].includes(node.type)
         ? { type: "paragraph", children: [text] }
         : text;
     });
@@ -253,17 +253,29 @@ function remarkLiteralHtml() {
   return visit;
 }
 
+const textPlugins = [remarkGfm, remarkLiteralHtml];
+const codeHostPlugins = [remarkGfm, remarkFolds, remarkImageLinks, remarkLiteralHtml];
+
 /**
  * Markdown for short agent-written prose (goals, questions, findings). It takes
  * its size and color from the surrounding element, and keeps HTML-looking text
- * visible.
+ * visible. `codeHost` is for PR descriptions and comments: `<details>` blocks
+ * fold, and images show as links.
  */
-export function MarkdownText({ children, className }: { children: string; className?: string }) {
+export function MarkdownText({
+  children,
+  className,
+  codeHost = false,
+}: {
+  children: string;
+  className?: string;
+  codeHost?: boolean;
+}) {
   return (
     <div
       className={cn("min-w-0 break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0", className)}
     >
-      <ReactMarkdown {...rendererProps} remarkPlugins={[remarkGfm, remarkLiteralHtml]}>
+      <ReactMarkdown {...rendererProps} remarkPlugins={codeHost ? codeHostPlugins : textPlugins}>
         {children}
       </ReactMarkdown>
     </div>

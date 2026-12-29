@@ -411,6 +411,37 @@ test("untrusted markdown cannot inject HTML, scripts, images, or script links", 
   expect(panel.querySelector('a[href^="javascript"]')).toBeNull();
 });
 
+test("a verification comment folds its report and links its screenshot", async () => {
+  const body = [
+    "<!-- devintern:artifacts -->",
+    "## Artifacts & verification",
+    "### Report",
+    "<details>\n<summary>Show artifact</summary>\n\n```\n{}\n```\n\n</details>",
+    "### Off state",
+    "![Off state](https://files.example/off.png)",
+  ].join("\n\n");
+  discussion = {
+    body: read({
+      comments: [
+        { id: "1", kind: "conversation", author: "bot", createdAt: "2026-01-01", body },
+        { id: "2", kind: "conversation", author: "ana", createdAt: "2026-01-02", body: "Next" },
+      ],
+    }),
+  };
+  await render({ body: loaded([file()]) });
+
+  const report = commentsPanel()!.querySelector(".prd-comment details")!;
+  expect(report.hasAttribute("open")).toBe(false);
+  expect(report.querySelector("summary")?.textContent).toBe("Show artifact");
+  expect(report.querySelector("pre")?.textContent).toBe("{}\n");
+  expect(report.textContent).not.toContain("Off state");
+  expect(commentsPanel()!.textContent).not.toMatch(/<\/?(details|summary)/);
+  expect(commentsPanel()!.querySelector("img")).toBeNull();
+  const screenshot = commentsPanel()!.querySelector('a[href="https://files.example/off.png"]');
+  expect(screenshot?.textContent).toBe("Image: Off state");
+  expect(screenshot?.getAttribute("target")).toBe("_blank");
+});
+
 test("a comment failure leaves the diff in place", async () => {
   discussion = { status: 502, body: { error: "GitHub answered 500." } };
   await render({ body: loaded([file()]) });
