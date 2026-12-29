@@ -52,6 +52,8 @@ const GENERIC_PATTERNS = [
   /^\s*FAIL\s(?!.* > |.*::)/,
   // gotestsum's failing package, two spaces after the glyph.
   /^\s*✖\s{2}\S+$/,
+  // Its header without a test name: the package failed outside any test.
+  /^=== FAIL: \S+(\s+\(re-run \d+\))?$/,
   // Jest's crashed suite; the error under it is what identifies it.
   /^\s*● Test suite failed to run$/,
   // ESLint's total, and cargo's closing lines.

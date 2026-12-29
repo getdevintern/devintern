@@ -242,6 +242,9 @@ describe("compareFailureCauses", () => {
     "FAIL src/a.test.js\n  ● Test suite failed to run",
     "FAIL src/a.test.js\n  ● Test suite failed to run\n\n    Jest encountered an unexpected token",
     "✖  pkg (12ms)",
+    // A panic in init or TestMain: gotestsum's header has no test name.
+    "✖  pkg (12ms)\n\n=== Failed\n=== FAIL: pkg  (0.00s)\npanic: boom\nFAIL\tpkg\t0.01s",
+    "=== FAIL: pkg  (re-run 1) (0.00s)",
   ])("a failing file or package alone is never a match: %s", (log) => {
     expect(compare(log, log)).toBe("unsure");
   });
