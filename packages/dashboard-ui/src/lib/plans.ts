@@ -61,7 +61,7 @@ export interface PlansResponse {
 export interface PlanTaskResult {
   outcome: string;
   prUrl?: string;
-  prState?: string;
+  prState?: "open" | "merged" | "closed";
   runId?: number;
   error?: string;
 }

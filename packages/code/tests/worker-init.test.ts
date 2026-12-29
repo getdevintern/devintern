@@ -38,6 +38,7 @@ import {
   workerAuthSessionPath,
   workspaceGitHubRepos,
 } from "../src/lib/init/worker-init";
+import type { ReadinessCheck } from "../src/lib/observability/readiness";
 import { runNonInteractiveWorkerInit } from "../src/lib/init/worker-init-noninteractive";
 
 /** Start of the one-question worker-settings prompt. */
@@ -1019,7 +1020,7 @@ describe("runWorkerInit", () => {
     expect(all).toContain("The worker needs the 14-day free Worker Pilot, no card required");
     expect(all).not.toContain("No automation license found.");
     expect(all.indexOf("Worker Pilot")).toBeLessThan(all.indexOf("LICENSE_KEY"));
-    expect(all).toContain("devintern.com/pricing");
+    expect(all.match(/devintern worker login/g)).toHaveLength(1);
   });
 
   test("a signed-in user without an entitlement sees the license check's reason", async () => {
@@ -1059,9 +1060,10 @@ describe("runWorkerInit", () => {
     expect(result.ok).toBe(true);
     expect(signIns).toBe(1);
     expect(questions.some((question) => /sign in|relay/i.test(question))).toBe(false);
-    expect(logs.join("\n")).toContain("Sign in later with `devintern worker login ");
-    expect(logs.join("\n")).toContain("Relay needs sign-in; skipped.");
-    expect(logs.join("\n")).toContain("devintern worker connect");
+    const all = logs.join("\n");
+    expect(all).toContain("⏭️  Sign-in skipped.");
+    expect(all).not.toContain("Relay needs sign-in");
+    expect(all.match(/devintern worker login /g)).toHaveLength(1);
   });
 
   test("offers workspace-scoped sign-in for a free Worker Pilot", async () => {
@@ -1850,6 +1852,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       process.env.GITHUB_APP_PRIVATE_KEY_PATH = "/tmp/key.pem";
       const result = await runWorkerInit(
         deps(["status=todo", "n", "n"], {
+          noRelay: true,
           detectGithubRepo: async () => "acme/web",
         }),
       );
@@ -2254,12 +2257,29 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       expect(questions.some((question) => question.includes("background service"))).toBe(false);
       expect(commands.some((command) => command.includes("enable"))).toBe(false);
       const all = logs.join("\n");
-      // Readiness is reported before the service step, not after it.
+      // The service is the last numbered step, not a step of its own.
+      expect(all).not.toContain("Background service");
+      expect(all).toMatch(
+        /2\. Start the worker as a background service: `\S+ devintern worker service install`/,
+      );
+    });
+
+    test("a failed check keeps the service step, after the readiness block", async () => {
+      const commands: string[][] = [];
+      await runWorkerInit(
+        deps(["status=todo"], {
+          run: systemdRun(commands),
+          collectReadiness: async () => [
+            { id: "config", label: "Workspace config", status: "fail", hint: "Fix it" },
+          ],
+        }),
+      );
+      const all = logs.join("\n");
       expect(all.indexOf("Readiness (the same checks")).toBeLessThan(
         all.indexOf("Background service"),
       );
       expect(all).toContain("Not installed yet: the worker would not start");
-      expect(all).toContain("devintern worker service install");
+      expect(commands.some((command) => command.includes("enable"))).toBe(false);
     });
 
     test("a worker that fails to start is reported, not called running", async () => {
@@ -2485,7 +2505,7 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       );
       expect(result.ready).toBe(false);
       const all = logs.join("\n");
-      expect(all).toContain("run `devintern worker login github`");
+      expect(all).toMatch(/1\. Sign in: run `devintern worker login --workspace \S+ github`/);
       expect(all).toContain("14-day free Worker Pilot, no card required");
       expect(all).not.toContain("🎉");
     });
@@ -2511,8 +2531,77 @@ GITLAB_WEBHOOK_ADMIN_TOKEN = "admin"
       expect(all).toContain(
         "👉 Worker setup saved. One step left: sign in to begin your 14-day free Worker Pilot, no card required.",
       );
-      expect(all).toContain("1. Automation entitlement: Run `devintern worker login github`");
+      expect(all).toMatch(/1\. Sign in: `devintern worker login --workspace \S+ github`/);
+      expect(all).toContain("1 of 2 checks passed. Details: `devintern worker doctor");
+      expect(all).not.toContain("Workspace config — 1 repo");
+      expect(all).not.toContain("Automation entitlement");
       expect(all).not.toContain("not ready yet");
+    });
+
+    const signInCheck: ReadinessCheck = {
+      id: "entitlement",
+      label: "Automation entitlement",
+      status: "action",
+      detail: "Not started",
+      hint: "Run `devintern worker login github`",
+    };
+
+    test("warnings and failures stay in full next to the folded checks", async () => {
+      const result = await runWorkerInit(
+        deps(["status=todo"], {
+          collectReadiness: async () => [
+            { id: "config", label: "Workspace config", status: "ok", detail: "1 repo" },
+            signInCheck,
+            {
+              id: "dashboard-port",
+              label: "Dashboard port",
+              status: "warn",
+              detail: "4400 is in use",
+              hint: "Stop the process holding the port",
+            },
+            {
+              id: "harness",
+              label: "Agent harness",
+              status: "fail",
+              detail: "claude not found",
+              hint: "Install the agent CLI",
+            },
+          ],
+        }),
+      );
+      expect(result).toEqual({ ok: true, ready: false, signInOnly: false });
+      const all = logs.join("\n");
+      expect(all).toContain("1 of 4 checks passed.");
+      expect(all).toMatch(
+        /Dashboard port — 4400 is in use\n\s+💡 Stop the process holding the port/,
+      );
+      expect(all).toMatch(/❌ Agent harness — claude not found\n\s+💡 Install the agent CLI/);
+      expect(all).toContain("the worker is not ready yet. Next steps:");
+      expect(all).toContain("Agent harness: Install the agent CLI");
+      expect(all).toContain("Check again with `devintern worker doctor`");
+    });
+
+    test("--no-relay keeps the customer-owned App guidance and signs in without the relay", async () => {
+      const guidance = /customer-owned GitHub App|air-gapped|advanced no-relay mode/;
+      const run = async (noRelay: boolean) => {
+        logs = [];
+        await runWorkerInit(
+          deps(["status=todo"], {
+            noRelay,
+            checkAutomationLicense: async () => "No automation license found.",
+            signIn: async () => {
+              throw new LoginSkippedError();
+            },
+            detectGithubRepo: async () => "acme/web",
+            collectReadiness: async () => [signInCheck],
+          }),
+        );
+        return logs.join("\n");
+      };
+      expect(await run(false)).not.toMatch(guidance);
+      const without = await run(true);
+      expect(without).toMatch(guidance);
+      expect(without).toMatch(/1\. Sign in: `devintern worker login \S+ \S+ github --no-relay`/);
     });
   });
 

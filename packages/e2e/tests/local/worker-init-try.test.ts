@@ -252,7 +252,7 @@ ptyTest(
         expect(statuses).toEqual(["status: todo", "status: todo", "status: todo"]);
         // The readiness query the wizard saved matches all three.
         expect(fixture.config().defaults?.task_query).toBe("status=todo");
-        expect(run.output).toMatch(/3 tasks match/);
+        expect(run.output).toContain("✅ Query works: 3 task(s) match right now.");
       },
       true,
     ),
@@ -393,16 +393,21 @@ ptyTest(
           expect(run.output).toContain("Worker setup saved");
           // Both steps are left: connecting GitHub, and the DevIntern sign-in.
           // The sign-in leads (connect refuses without it), and the connect hint shows once.
-          // (The readiness rows above it keep their own per-check hints.)
           const left = run.output.slice(run.output.indexOf("Left for you before the worker"));
-          const signIn = left.indexOf("1. Automation entitlement: Sign in to start");
-          const connect = left.indexOf("After signing in, run `devintern worker connect github");
-          expect(signIn).toBeGreaterThan(-1);
-          expect(connect).toBeGreaterThan(signIn);
-          expect(
-            left.match(/devintern worker connect github[^`]*` to connect GitHub/g),
-          ).toHaveLength(1);
-          expect(left).not.toContain("to sign in with GitHub");
+          expect(left).toMatch(
+            /1\. Sign in: `devintern worker login[^`]* github`\n\s+2\. Connect GitHub so it can open pull requests: `devintern worker connect github[^`]*` \(or set GITHUB_TOKEN in \S+\)\n\s+3\. Start the worker: `devintern worker[^`]*`/,
+          );
+          const closingLines = run.output
+            .slice(run.output.indexOf("Sign-in skipped"))
+            .split("\n")
+            .filter((line) => line.trim() !== "");
+          const text = closingLines.join("\n");
+          expect(closingLines.length, text).toBeLessThanOrEqual(15);
+          expect(text.match(/devintern worker connect github/g)).toHaveLength(1);
+          expect(text.match(/devintern worker login/g)).toHaveLength(1);
+          expect(text).not.toMatch(
+            /customer-owned GitHub App|air-gapped|advanced no-relay mode|Automation entitlement/i,
+          );
           expect(run.output).not.toContain("setup stopped");
           expect(fixture.config().defaults?.task_query).toBe("status=todo");
           // Text doctor closes with the same steps, in the same order, numbered.

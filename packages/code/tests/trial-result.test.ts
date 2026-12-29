@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -66,6 +66,18 @@ describe("readTrialDiff", () => {
     expect(diff.text).toContain("+never added");
     expect(git("status", "--porcelain")).toBe(status);
     expect(describeTrialDiff(diff).title).toBe("Trial diff (3 files)");
+  });
+
+  test("includes a same-size edit made in the second the index was written", () => {
+    const second = new Date("2020-01-01T00:00:00Z");
+    git("config", "core.trustctime", "false");
+    utimesSync(join(repo, "edited.txt"), second, second);
+    git("update-index", "--refresh");
+    utimesSync(join(repo, ".git/index"), second, second);
+    write("edited.txt", "BEFORE\n");
+    utimesSync(join(repo, "edited.txt"), second, second);
+
+    expect(ok(readTrialDiff(repo, base)).text).toContain("-before\n+BEFORE");
   });
 
   test("names credential files without their content and redacts known secrets", () => {

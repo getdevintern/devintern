@@ -59,7 +59,7 @@ Enqueueing is all or nothing: every task is queued, or none is. Repeating it cha
 
 ## Follow and cancel
 
-Open **Orchestrator** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Everyone with `read` access can see it; cancelling needs `act`.
+Open **Orchestrator** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Each PR shows as open, merged or closed, and when pending tasks wait for a PR to merge, a line above the task list links it and names those tasks. Everyone with `read` access can see it; cancelling needs `act`.
 
 From a terminal, `devintern worker plans` and `devintern worker plans show <id>` [read the same progress and open questions](dashboard.md#read-dashboard-data-from-the-command-line) without the dashboard.
 

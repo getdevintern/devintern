@@ -28,8 +28,8 @@ import {
   OUTCOME_CLASSES,
   OUTCOME_CLASS_META,
   isUnsuccessfulRun,
-  outcomeReasonText,
   runCause,
+  runResultText,
   succeededOutcome,
 } from "@/lib/run-outcome";
 import { runPrHref, runWorkLink } from "@/lib/run-work";
@@ -249,9 +249,22 @@ const OUTCOME_TONE: Partial<Record<RunStatus, string>> = {
   escalated: "text-attention",
 };
 
-/** "Partly done: …" for a succeeded run that left part of its goal undone. */
-function partialText(run: RunRecord): string | undefined {
-  return succeededOutcome(run)?.kind === "partial" ? outcomeReasonText(run) : undefined;
+function isPartial(run: RunRecord): boolean {
+  return succeededOutcome(run)?.kind === "partial";
+}
+
+/**
+ * Outcome text of an unclassified run: the live step of a running one, what a
+ * succeeded one delivered, the outcome reason of any other. For a succeeded
+ * run with a PR the link says enough, so its plain reason is left out.
+ */
+function outcomeText(run: RunRecord): string | undefined {
+  if (run.status === "in_progress") return run.step ? `Step: ${run.step}` : undefined;
+  const linkSaysIt =
+    run.status === "succeeded" &&
+    (run.prNumber !== undefined || run.prUrl !== undefined) &&
+    !isPartial(run);
+  return runResultText(linkSaysIt ? { ...run, outcomeReason: undefined } : run);
 }
 
 function hasResultLink(run: RunRecord): boolean {
@@ -301,18 +314,10 @@ function ClassifiedOutcome({
   );
 }
 
-/** Outcome reason for non-successful runs, live step for running ones, plus any PR link. */
+/** The class and cause of a classified run, else its outcome text, plus any PR link. */
 function RunOutcome({ run, wrap = false }: { run: RunRecord; wrap?: boolean }) {
   if (classifiedRun(run)) return <ClassifiedOutcome run={run} wrap={wrap} />;
-  const reason =
-    run.status === "in_progress"
-      ? run.step
-        ? `Step: ${run.step}`
-        : undefined
-      : run.status === "succeeded"
-        ? partialText(run)
-        : run.outcomeReason;
-  const partial = run.status === "succeeded" && reason !== undefined;
+  const reason = outcomeText(run);
   const link = hasResultLink(run);
   if (!reason && !link) return <span className="subtle-text">–</span>;
   return (
@@ -322,7 +327,7 @@ function RunOutcome({ run, wrap = false }: { run: RunRecord; wrap?: boolean }) {
           className={cn(
             "min-w-0 text-[0.8125rem] [overflow-wrap:anywhere]",
             wrap ? "line-clamp-2" : "truncate",
-            partial ? "text-warning" : (OUTCOME_TONE[run.status] ?? "text-muted-foreground"),
+            isPartial(run) ? "text-warning" : (OUTCOME_TONE[run.status] ?? "text-muted-foreground"),
           )}
           title={reason}
         >
@@ -615,14 +620,7 @@ export function RunsTable({
           const run = group.latest;
           const work = runWorkLink(run);
           const isOpen = expanded.has(group.key);
-          const showOutcome =
-            hasResultLink(run) ||
-            classifiedRun(run) ||
-            (run.status === "in_progress"
-              ? Boolean(run.step)
-              : run.status === "succeeded"
-                ? Boolean(partialText(run))
-                : Boolean(run.outcomeReason));
+          const showOutcome = hasResultLink(run) || classifiedRun(run) || Boolean(outcomeText(run));
           return (
             <li key={group.key} className="border-b border-border last:border-b-0">
               <div
@@ -682,9 +680,8 @@ export function RunsTable({
                             {formatStarted(attempt.startedAt, now)}
                           </span>
                         </div>
-                        {(attempt.status !== "succeeded" && attempt.outcomeReason) ||
-                        partialText(attempt) ||
-                        classifiedRun(attempt) ? (
+                        {classifiedRun(attempt) ||
+                        (attempt.status !== "in_progress" && outcomeText(attempt)) ? (
                           <RunOutcome run={attempt} wrap />
                         ) : null}
                       </div>

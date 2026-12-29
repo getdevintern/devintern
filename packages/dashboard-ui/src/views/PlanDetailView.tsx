@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { ExternalLink } from "lucide-react";
 
 import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
+import { PrStateLabel } from "@/components/PrStateLabel";
 import { EmptyState, StatusPill } from "@/components/shared";
+import { MergeWaits } from "@/components/plans/MergeWaits";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
+import { PrLink } from "@/components/plans/PrLink";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
 import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
@@ -21,6 +23,7 @@ import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { CodeAndLinks, Markdown, MarkdownText } from "@/lib/markdown";
+import { mergeWaits, openPrCount, prName, prNumber, waitingReasonParts } from "@/lib/plan-waits";
 import {
   answerQuestion,
   dismissQuestion,
@@ -108,17 +111,55 @@ function InterfaceBlock({ review }: { review: PlanInterfaceReview }) {
   );
 }
 
+/** A task's PR: its number and recorded state, or a plain link without one. */
+function TaskPr({ task }: { task: PlanTaskView }) {
+  const { prUrl, prState } = task.result ?? {};
+  if (!prUrl) return null;
+  if (!prState) return <PrLink url={prUrl}>Pull request</PrLink>;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <PrLink url={prUrl}>{prName(prUrl)}</PrLink>
+      <PrStateLabel
+        pr={{ state: prState, prNumber: prNumber(prUrl) ?? 0 }}
+        named={false}
+        // Done work that will never land must not read as a success.
+        tone={task.status === "done" && prState === "closed" ? "danger" : undefined}
+      />
+    </span>
+  );
+}
+
+function WaitingReason({ task, tasks }: { task: PlanTaskView; tasks: PlanTaskView[] }) {
+  if (!task.waitingReason) return null;
+  return (
+    <span data-testid="waiting-reason" className="min-w-0 break-words">
+      {waitingReasonParts(task, tasks).map((part, index) =>
+        part.prUrl ? (
+          // oxlint-disable-next-line react/no-array-index-key -- parts of one string, never reordered
+          <PrLink key={index} url={part.prUrl}>
+            {part.text}
+          </PrLink>
+        ) : (
+          part.text
+        ),
+      )}
+    </span>
+  );
+}
+
 function TaskRow({
   task,
+  tasks,
   depth,
   questions,
 }: {
   task: PlanTaskView;
+  /** Every task of the plan, to name the ones this task waits for. */
+  tasks: PlanTaskView[];
   depth: number;
   /** The plan's questions that name this task. */
   questions: PlanQuestion[];
 }) {
-  const pr = task.result?.prUrl;
   return (
     <li
       className="space-y-1 rounded-md border border-border bg-card px-3 py-2.5 text-[0.8125rem]"
@@ -135,29 +176,20 @@ function TaskRow({
         <code className="text-xs text-muted-foreground">{task.localId}</code>
         <span className="text-xs text-muted-foreground">{task.repo}</span>
       </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {task.dependsOn.length > 0 ? (
           <span>
             after {task.dependsOn.join(", ")}
             {task.dependencyMode ? ` (${task.dependencyMode})` : ""}
           </span>
         ) : null}
-        {task.waitingReason ? <span data-testid="waiting-reason">{task.waitingReason}</span> : null}
+        <WaitingReason task={task} tasks={tasks} />
         {task.result?.runId !== undefined ? (
           <a className="text-primary" href={runHash(task.result.runId)}>
             Run #{task.result.runId}
           </a>
         ) : null}
-        {pr ? (
-          <a
-            className="inline-flex items-center gap-1 text-primary"
-            href={pr}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Pull request <ExternalLink className="size-3" aria-hidden="true" />
-          </a>
-        ) : null}
+        <TaskPr task={task} />
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
       {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
@@ -194,6 +226,8 @@ export function PlanDetail({
   cancelHint?: string;
 }) {
   const open = plan.status === "draft" || plan.status === "active";
+  const waits = mergeWaits(plan.tasks);
+  const openPrs = plan.status === "completed" ? 0 : openPrCount(plan.tasks);
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center gap-3">
@@ -201,6 +235,7 @@ export function PlanDetail({
         <PlanStatusPill status={plan.status} />
         <span className="text-sm tabular-nums text-muted-foreground">
           {progressLabel(plan.progress)}
+          {openPrs > 0 ? `, ${openPrs} ${openPrs === 1 ? "PR" : "PRs"} open` : ""}
         </span>
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
@@ -219,9 +254,11 @@ export function PlanDetail({
           ) : null}
         </div>
       </header>
+      <MergeWaits waits={waits} />
       {plan.status === "active" ? (
         <SupervisorPanel
           plan={plan}
+          waits={waits}
           onTogglePause={onTogglePause}
           onInstruct={onInstruct}
           disabled={cancelDisabled}
@@ -274,6 +311,7 @@ export function PlanDetail({
             <TaskRow
               key={task.localId}
               task={task}
+              tasks={plan.tasks}
               depth={depth}
               questions={plan.questions.filter((question) => question.localId === task.localId)}
             />

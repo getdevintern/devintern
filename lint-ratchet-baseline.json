@@ -39,12 +39,6 @@
     "max-lines": 1,
     "max-params": 1
   },
-  "packages/code/src/lib/acquirers/task-polling.ts": {
-    "complexity": 1,
-    "max-lines": 1,
-    "max-lines-per-function": 1,
-    "max-statements": 1
-  },
   "packages/code/src/lib/acquirers/team-pr-sweep.ts": {
     "complexity": 1
   },
@@ -267,7 +261,7 @@
     "max-params": 1
   },
   "packages/code/src/lib/webhook/gitlab-webhook.ts": {
-    "complexity": 2
+    "complexity": 1
   },
   "packages/code/src/lib/webhook/review-pipeline.ts": {
     "complexity": 1,

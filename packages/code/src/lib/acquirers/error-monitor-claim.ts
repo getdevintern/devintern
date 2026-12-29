@@ -5,6 +5,10 @@
  * regression (resolved, then unresolved again by a new event) under
  * `<externalId>@regressed:<epoch ms>`. A still-open issue therefore never
  * re-runs, and a regressed one re-runs once per regression.
+ *
+ * Claiming is split in two so a claim never outlives a worker that has not
+ * started a run: {@link IssueClaimer.find} only reads the dedupe records, and
+ * {@link IssueClaimer.claim} writes one immediately before dispatch.
  */
 
 import type { WebhookQueue } from "../state/webhook-queue";
@@ -12,10 +16,15 @@ import { SourceFetchError } from "./source-fetch";
 import type { ErrorMonitorIssue, ErrorMonitorProvider } from "./error-monitor";
 
 export interface ErrorMonitorClaim {
-  /** `processed_events` id held by this dispatch. */
+  /** `processed_events` id this dispatch claims. */
   key: string;
   /** Epoch ms of the regression being handled; unset on the first dispatch. */
   regressedAt?: number;
+  /**
+   * Epoch ms when the issue was found unclaimed, recorded as its handling time:
+   * a regression that happens while its details are read still counts as new.
+   */
+  foundAt: number;
 }
 
 /** How the pickup log line describes a claim. */
@@ -23,7 +32,10 @@ export function pickupLabel(claim: ErrorMonitorClaim): string {
   return claim.regressedAt === undefined ? "picked up" : "regressed, picked up again";
 }
 
-type ClaimQueue = Pick<WebhookQueue, "tryMarkProcessed" | "latestProcessedAt">;
+type ClaimQueue = Pick<
+  WebhookQueue,
+  "hasProcessed" | "tryMarkProcessed" | "tryMarkRegression" | "latestProcessedAt"
+>;
 
 export interface IssueClaimerOptions<TIssue extends ErrorMonitorIssue> {
   name: string;
@@ -45,20 +57,23 @@ export class IssueClaimer<TIssue extends ErrorMonitorIssue> {
   /** The provider refused a regression read this tick; first-time claims still work. */
   private regressionReadsDenied = false;
 
-  /** Call once per poll, before its first {@link claim}. */
+  /** Call once per poll, before its first {@link find}. */
   startTick(): void {
     this.regressionReadsDenied = false;
   }
 
   /**
-   * Atomically claim the issue for a run, or return null when it must not run now.
+   * The claim a run of this issue would take, or null when it must not run now.
+   * Takes nothing, except for a regression answered by a still open fix PR.
    *
    * @throws {SourceFetchError} `rate-limited`, so the caller stops polling and
    *   honors the provider's retry window.
    */
-  async claim(issue: TIssue): Promise<ErrorMonitorClaim | null> {
+  async find(issue: TIssue): Promise<ErrorMonitorClaim | null> {
     const { name, queue, provider } = this.options;
-    if (queue.tryMarkProcessed(name, issue.externalId)) return { key: issue.externalId };
+    if (!queue.hasProcessed(name, issue.externalId)) {
+      return { key: issue.externalId, foundAt: Date.now() };
+    }
     if (!provider.regressedAt || this.regressionReadsDenied) return null;
 
     const regressedAt = await this.lookup(issue, "check for a regression", async () => {
@@ -88,8 +103,9 @@ export class IssueClaimer<TIssue extends ErrorMonitorIssue> {
     }
 
     const key = `${issue.externalId}@regressed:${regressedAt}`;
-    if (!queue.tryMarkProcessed(name, key)) return null;
+    if (queue.hasProcessed(name, key)) return null;
     if (openPr) {
+      if (!queue.tryMarkProcessed(name, key)) return null;
       // The claim is kept: the open PR is the answer to this regression, so
       // merging it later must not start another run.
       console.log(
@@ -97,7 +113,23 @@ export class IssueClaimer<TIssue extends ErrorMonitorIssue> {
       );
       return null;
     }
-    return { key, regressedAt };
+    return { key, regressedAt, foundAt: Date.now() };
+  }
+
+  /**
+   * Atomically take a claim returned by {@link find}. False when another worker
+   * handled the issue (or this or a later regression of it) in the meantime.
+   */
+  claim(issue: TIssue, { key, regressedAt, foundAt }: ErrorMonitorClaim): boolean {
+    const { name, queue } = this.options;
+    if (regressedAt === undefined) return queue.tryMarkProcessed(name, key, foundAt);
+    return queue.tryMarkRegression(name, {
+      key,
+      externalId: issue.externalId,
+      suffix: "@regressed:",
+      regressedAt,
+      processedAt: foundAt,
+    });
   }
 
   /** Run a lookup; `undefined` means it failed (logged once per distinct message). */

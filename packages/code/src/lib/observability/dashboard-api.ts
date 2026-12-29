@@ -15,6 +15,7 @@
 import type { ManualTriggerOutcome } from "../automation/acquirer";
 import { listOpenUsageLimitWaits } from "../state/usage-limit-waits";
 import { hostTimeZone, isValidTimeZone } from "../state/run-activity";
+import { readRunsDelivered } from "../state/run-delivered";
 import { readRunLineage } from "../state/run-lineage";
 import { readNewerAttempt } from "../state/run-newer-attempt";
 import { readRunSuggestions } from "../state/run-suggestions";
@@ -173,7 +174,9 @@ export async function handleRunAutomation(
 }
 
 /**
- * `GET /api/runs` — paginated run list with optional filters.
+ * `GET /api/runs` — paginated run list with optional filters. A run that
+ * started tasks, filed tickets, or left suggestions carries their counts as
+ * `delivered`.
  *
  * @param data - Dashboard data source
  * @param params - Query params: `limit`, `offset`, `status`, `origin`, `taskKey`,
@@ -192,7 +195,17 @@ export function handleRuns(data: DashboardData, params: URLSearchParams): ApiRes
   }
   const filter = parseRunFilter(params);
   if ("error" in filter) return badRequest(filter.error);
-  return { status: 200, body: data.listRuns({ ...filter, limit, offset }) };
+  const { runs, total } = data.listRuns({ ...filter, limit, offset });
+  const deliveredByRun = readRunsDelivered(
+    data.dbPath,
+    data.queueDbPath,
+    runs.map((run) => run.id),
+  );
+  const listed = runs.map((run) => {
+    const delivered = deliveredByRun.get(run.id);
+    return delivered ? { ...run, delivered } : run;
+  });
+  return { status: 200, body: { runs: listed, total } };
 }
 
 /** Retry result runs followed from a run, so a re-run of a re-run still counts. */

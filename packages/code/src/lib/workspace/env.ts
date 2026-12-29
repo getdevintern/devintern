@@ -647,14 +647,20 @@ export function buildFleetEventEnv(
  * Precedence: process < workspace < repo < team < source env_file < source
  * inline env. Source-local layers let two monitors use different auth
  * tokens without leaking either token into another repository's runs.
+ *
+ * @param options.processEnv - Environment below the workspace layers; pass `{}`
+ *                             to see only what a worker started elsewhere gets.
  */
 export function buildErrorMonitorEnv(
   source: ErrorMonitorConfig,
   repo: RepoConfig,
   team: TeamConfig | undefined,
   workspaceDir: string = resolveWorkspaceDir(),
+  options: { processEnv?: Record<string, string | undefined> } = {},
 ): Record<string, string | undefined> {
-  const env = team ? buildTeamTaskEnv(repo, team, workspaceDir) : buildRepoEnv(repo, workspaceDir);
+  const env = team
+    ? buildTeamTaskEnv(repo, team, workspaceDir, options)
+    : buildRepoEnv(repo, workspaceDir, options);
   const sourceFileEnv = source.envFile
     ? parseEnvFile(isAbsolute(source.envFile) ? source.envFile : join(workspaceDir, source.envFile))
     : {};

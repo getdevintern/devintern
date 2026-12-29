@@ -50,6 +50,7 @@ export interface CliRun {
   attempt?: number;
   startedAt: number;
   finishedAt?: number;
+  delivered?: { tasks?: number; tickets?: number; suggestions?: number };
 }
 
 /** Parse the single JSON line a `--json` command prints on stdout. */

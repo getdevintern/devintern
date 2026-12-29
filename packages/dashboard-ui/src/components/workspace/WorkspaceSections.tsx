@@ -717,7 +717,7 @@ export function CredentialsList({ config }: { config: WorkspaceConfigView }) {
 
 /* ---------- Execution & policy ---------- */
 
-function Setting({
+export function Setting({
   label,
   children,
   hint,
@@ -747,6 +747,19 @@ function OnOff({
   offLabel?: string;
 }) {
   return on ? <span>{onLabel}</span> : <span className="text-subtle-foreground">{offLabel}</span>;
+}
+
+/** `max_open_prs` as words: unset and `0` both mean no limit. */
+function prLimitLabel(limit: number | undefined): string {
+  return limit ? `${limit} per repository` : "No limit";
+}
+
+/** Repositories that set their own `max_open_prs`. */
+function repoPrLimits(repos: WorkspaceRepoView[]): string | undefined {
+  const own = repos.flatMap((repo) =>
+    repo.maxOpenPrs === undefined ? [] : [`${repo.name}: ${repo.maxOpenPrs || "No limit"}`],
+  );
+  return own.length > 0 ? own.join(" · ") : undefined;
 }
 
 export function ExecutionSettings({ config }: { config: WorkspaceConfigView }) {
@@ -806,6 +819,9 @@ export function ExecutionSettings({ config }: { config: WorkspaceConfigView }) {
             ) : (
               <span className="text-subtle-foreground">Built-in</span>
             )}
+          </Setting>
+          <Setting label="Open PR limit" hint={repoPrLimits(config.repos)}>
+            {prLimitLabel(defaults.maxOpenPrs)}
           </Setting>
           <Setting label="Fix CI failures">
             <OnOff on={workspace.ciFailureFix} />

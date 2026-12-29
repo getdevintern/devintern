@@ -1,7 +1,7 @@
 ---
 title: "Create GitHub Issues with DevIntern PM"
 sidebarLabel: "GitHub Issues Integration"
-description: "File well-specified GitHub issues from AI drafts in your repository."
+description: "File well-specified GitHub issues from AI drafts, with labels by issue type and linked subtasks."
 section: "Create Tasks"
 order: 6
 dateModified: 2026-11-18

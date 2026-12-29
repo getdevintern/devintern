@@ -1,6 +1,7 @@
 /**
  * Follow-up suggestions of an automation run, from the agent's report to a
- * delegated task, through the built CLI and the worker-embedded dashboard.
+ * delegated task, through the built CLI and the worker-embedded dashboard,
+ * and their counts in the runs list.
  *
  * Production behavior under test (`packages/code/src/lib`):
  * `agent/run-suggestions.ts` (parse), `task/implementation-stage.ts` and
@@ -24,6 +25,8 @@ import type {
   SuggestionRunDetail,
 } from "../../helpers/run-suggestions";
 import { cliPath } from "../../helpers/worker";
+import { cliRunList } from "../../helpers/worker-cli-state";
+import type { CliRun } from "../../helpers/worker-cli-state";
 
 const builtCli = existsSync(cliPath);
 
@@ -41,6 +44,16 @@ function expectedItems(runId: number): Suggestion[] {
       status: "open",
     };
   });
+}
+
+/** The run's `delivered` counts in `GET /api/runs`, which `worker runs --json` must repeat. */
+async function delivered(context: SuggestionWorker, runId: number) {
+  const { runs } = await context.get<{ runs: CliRun[] }>("/api/runs");
+  const run = runs.find(({ id }) => id === runId);
+  expect(run).toBeDefined();
+  const cliRun = (await cliRunList(context.worker)).runs.find(({ id }) => id === runId);
+  expect(cliRun?.delivered).toEqual(run?.delivered);
+  return run?.delivered;
 }
 
 /** Run a test body against a started worker with one finished suggestion run. */
@@ -76,6 +89,7 @@ test.skipIf(!builtCli)(
       const expected = expectedItems(run.id);
       expect(await context.suggestions(run.id), worker.tail()).toEqual(expected);
       expect(await context.cli(run.id, true)).toEqual(expected);
+      expect(await delivered(context, run.id)).toEqual({ suggestions: expected.length });
       const open = await context.get<OpenSuggestions>("/api/suggestions");
       expect(open).toEqual({
         total: expected.length,
@@ -155,9 +169,11 @@ test.skipIf(!builtCli)(
       expect(parent.lineage.spawned).toContainEqual(
         expect.objectContaining({ kind: "delegated_task", taskKey }),
       );
+      expect(await delivered(context, runId)).toEqual({ tasks: 1, suggestions: items.length });
       const child = await context.get<SuggestionRunDetail>(`/api/runs/${settled.runs[0]!.id}`);
       expect(child.lineage.parent).toMatchObject({ runId, relation: "delegated" });
       expect(child.suggestions).toEqual([]);
+      expect(await delivered(context, settled.runs[0]!.id)).toBeUndefined();
     });
   },
   180_000,

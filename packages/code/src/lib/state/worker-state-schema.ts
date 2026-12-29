@@ -75,6 +75,7 @@ export function initWorkerStateSchema(db: Database): void {
 
   addColumn(db, "ci_fix_state", "rerun_sha TEXT");
   addColumn(db, "ci_fix_state", "rerun_accepted INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "ci_fix_state", "base_hold TEXT");
 
   initActionedTaskSchema(db);
 }

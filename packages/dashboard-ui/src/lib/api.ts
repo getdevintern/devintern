@@ -83,6 +83,15 @@ export interface RunRecord {
   workRef?: string;
   /** Model rule that chose the implementation model (absent when none did). */
   modelRouting?: RunModelRouting;
+  /** Work delivered besides a PR (`GET /api/runs` only); absent when there is none. */
+  delivered?: RunDelivered;
+}
+
+/** Counts of delivered work; a zero count is left out. */
+export interface RunDelivered {
+  tasks?: number;
+  tickets?: number;
+  suggestions?: number;
 }
 
 /** The `[[model_routing.rules]]` entry that chose a run's implementation model. */

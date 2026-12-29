@@ -15,6 +15,11 @@ import { cliPath } from "../../helpers/worker";
 import { FakeDatadogServer } from "../../providers/fake-datadog";
 
 const PRELOAD = resolve(import.meta.dir, "../../helpers/datadog-redirect-preload.cjs");
+/**
+ * Nothing listens on port 1. A stopped fake's port is no substitute: the OS can
+ * hand it to another test's fake, which then answers the request.
+ */
+const UNREACHABLE_API_URL = "http://127.0.0.1:1";
 const DISPLAY_ID = "datadog-c1726a66-1f64";
 const TASK_KEY = `errors-${DISPLAY_ID}`;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -161,7 +166,7 @@ test.skipIf(!existsSync(cliPath))(
     const offline = new GitHubOfflineWorker();
     try {
       const worker = await setup(offline, datadog, token);
-      const doctorRow = async (env: Record<string, string> = {}) => {
+      const doctorRows = async (env: Record<string, string> = {}) => {
         const child = Bun.spawn([process.execPath, cliPath, "worker", "doctor", "--json"], {
           cwd: worker.workspaceDir,
           env: { ...worker.env, ...env },
@@ -173,8 +178,18 @@ test.skipIf(!existsSync(cliPath))(
         const report = JSON.parse(stdout) as {
           checks: Array<{ name: string; status: string; message: string; hint?: string }>;
         };
-        return report.checks.find((check) => check.name === "datadog-credentials");
+        return report.checks.filter((check) => check.name === "datadog-credentials");
       };
+      const doctorRow = async (env?: Record<string, string>) => (await doctorRows(env))[0];
+
+      // `setup` puts the token in the process environment only.
+      const [, warning, ...others] = await doctorRows();
+      expect(others).toEqual([]);
+      expect(warning).toMatchObject({
+        status: "warn",
+        message: expect.stringContaining("monitor errors: DATADOG_ACCESS_TOKEN is set only in"),
+        hint: expect.stringContaining("devintern worker connect datadog --yes"),
+      });
 
       expect(await doctorRow()).toMatchObject({
         status: "pass",
@@ -184,13 +199,16 @@ test.skipIf(!existsSync(cliPath))(
         status: "fail",
         message: expect.stringContaining("rejected the access token (HTTP 401)"),
       });
+      const envPath = join(worker.workspaceDir, ".env");
+      const savedEnv = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+      writeFileSync(envPath, `${savedEnv}\nDATADOG_ACCESS_TOKEN=${token}\n`);
+      expect((await doctorRows()).map(({ status }) => status)).toEqual(["pass"]);
       datadog.failWith = 403;
       expect(await doctorRow()).toMatchObject({
         status: "fail",
         message: expect.stringContaining("no error_tracking_read permission (HTTP 403)"),
       });
-      await datadog.cleanup();
-      expect(await doctorRow()).toMatchObject({
+      expect(await doctorRow({ E2E_DATADOG_API_URL: UNREACHABLE_API_URL })).toMatchObject({
         status: "fail",
         hint: expect.stringContaining("can reach https://api.datadoghq.eu"),
       });

@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join } from "path";
 
 import { parseWorkspaceConfig } from "./config";
 import type { ErrorMonitorConfig, WorkspaceConfig } from "./config";
+import { buildErrorMonitorEnv } from "./env";
 import { tomlString } from "./init";
 import { workspaceConfigPath } from "./paths";
 
@@ -38,6 +39,24 @@ export interface NewErrorMonitor {
 /** Where a configured `env_file` lives; the worker resolves it the same way. */
 function envFilePath(workspaceDir: string, envFile: string): string {
   return isAbsolute(envFile) ? envFile : join(workspaceDir, envFile);
+}
+
+/**
+ * Whether the monitor gets a token from a saved env layer. One that only this
+ * process's environment has does not count: a worker started elsewhere never
+ * sees it.
+ */
+export function hasSavedMonitorToken(
+  config: WorkspaceConfig,
+  monitor: ErrorMonitorConfig,
+  key: ErrorMonitorToken["key"],
+  workspaceDir: string,
+): boolean {
+  const repo = config.repos.find((entry) => entry.name === monitor.repo);
+  const team = config.teams.find((entry) => entry.name === monitor.team);
+  if (!repo) return false;
+  const env = buildErrorMonitorEnv(monitor, repo, team, workspaceDir, { processEnv: {} });
+  return Boolean(env[key]?.trim());
 }
 
 /** Create an owner-only env file; fails when it exists. */
@@ -117,7 +136,8 @@ export function refreshErrorMonitorToken(
   monitor: { id: string; envFile?: string; env?: Record<string, string> },
   token: ErrorMonitorToken,
 ): string | null {
-  if (monitor.env?.[token.key]) return null;
+  // Even a blank inline value wins over the file.
+  if (monitor.env?.[token.key] !== undefined) return null;
   if (!monitor.envFile) return addMonitorEnvFile(workspaceDir, monitor.id, token);
   const path = envFilePath(workspaceDir, monitor.envFile);
   const assignment = new RegExp(`^\\s*(?:export\\s+)?${token.key}\\s*=`);

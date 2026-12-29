@@ -6,7 +6,8 @@
  * Production behavior under test:
  * - `packages/code/src/lib/observability/dashboard-workspace.ts`
  *   `toWorkspaceConfigView` (teams, repos, and monitors reduced to env key
- *   names; `redactUrlCredentials` on repo remotes and monitor `base_url`),
+ *   names; `redactUrlCredentials` on repo remotes and monitor `base_url`; the
+ *   auto-merge rules and open PR limits),
  *   `loadDashboardWorkspaceConfig` (typed `invalid` state, quoted fragments
  *   masked) and `deriveConfigSync` (`redactReason` on rejection reasons).
  * - `packages/code/src/lib/workspace/config-reload.ts`
@@ -51,6 +52,14 @@ interface WorkspaceBody {
     rejectedAt?: number;
   };
   config?: {
+    defaults: { maxOpenPrs?: number };
+    autoMerge: {
+      enabled: boolean;
+      safePaths: string[];
+      denyPaths: string[];
+      hasReviewInstructions: boolean;
+      repos: Array<{ name: string; overrides: string[] }>;
+    };
     teams: Array<{
       name: string;
       tracker: string;
@@ -63,6 +72,7 @@ interface WorkspaceBody {
       name: string;
       remote: string;
       defaultBranch?: string;
+      maxOpenPrs?: number;
       envFile?: EnvFileView;
       envKeys: string[];
     }>;
@@ -158,13 +168,21 @@ test.skipIf(!builtCli)(
       writeFileSync(
         configPath,
         [
+          "[workspace]",
+          "auto_merge = true",
+          'auto_merge_deny_paths = ["src/billing/**"]',
+          'auto_merge_review_instructions = "e2e-private-instructions"',
+          "",
           "[defaults]",
           'tracker = "markdown"',
+          "max_open_prs = 5",
           "",
           "[[repos]]",
           'name = "svc"',
           `remote = "https://${remoteUser}:${remotePassword}@git.e2e.invalid/org/svc.git"`,
           'default_branch = "main"',
+          'auto_merge_safe_paths = ["docs/**"]',
+          "max_open_prs = 2",
           "",
           "[repos.env]",
           `SVC_API_TOKEN = "${repoInlineToken}"`,
@@ -243,9 +261,27 @@ test.skipIf(!builtCli)(
           name: "svc",
           remote: "https://git.e2e.invalid/org/svc.git",
           defaultBranch: "main",
+          maxOpenPrs: 2,
           envKeys: ["SVC_API_TOKEN"],
         },
       ]);
+      // Auto-merge rules as the gate resolves them; instruction text never leaves.
+      expect(ok.text).not.toContain("e2e-private-instructions");
+      expect(ok.body.config?.defaults.maxOpenPrs).toBe(5);
+      expect(ok.body.config?.autoMerge).toMatchObject({
+        enabled: true,
+        denyPaths: ["src/billing/**"],
+        safePaths: [],
+        hasReviewInstructions: true,
+        repos: [
+          {
+            name: "svc",
+            overrides: ["safe paths"],
+            safePaths: ["docs/**"],
+            denyPaths: ["src/billing/**"],
+          },
+        ],
+      });
       expect(ok.body.config?.errorMonitors).toHaveLength(1);
       expect(ok.body.config?.errorMonitors[0]).toMatchObject({
         id: "sentry-e2e",

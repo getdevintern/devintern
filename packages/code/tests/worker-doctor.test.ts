@@ -43,7 +43,7 @@ import {
   workerDoctorClosingLine,
 } from "../src/lib/observability/worker-readiness";
 import type { WorkerDoctorDeps } from "../src/lib/observability/worker-readiness";
-import { workspaceHasGitHubAccess } from "../src/lib/init/worker-init-activation";
+import { workspaceHasGitHubAccess } from "../src/lib/init/worker-init-github-app";
 
 const JIRA_ONLY_ENV = [
   "JIRA_BASE_URL=https://acme.atlassian.net",

@@ -14,6 +14,7 @@ import {
 
 import { EmptyState } from "@/components/shared";
 import { Button } from "@/components/ui/button";
+import { AutoMergeSettingsView } from "@/components/workspace/AutoMergeSection";
 import { SectionLink } from "@/components/workspace/SectionLink";
 import { WorkspaceFlowDiagram } from "@/components/workspace/WorkspaceFlow";
 import {
@@ -269,6 +270,7 @@ export function WorkspaceConfigScreen({
   const nav: NavItem[] = [
     { id: "ws-flow", label: "Work routing", count: flow.sources.length },
     { id: "ws-repos", label: "Repositories", count: config.repos.length },
+    ...(config.autoMerge ? [{ id: "ws-auto-merge", label: "Auto-merge" }] : []),
     { id: "ws-automations", label: "Automations", count: config.automations.length },
     ...(config.estimations.length > 0
       ? [{ id: "ws-estimations", label: "Estimations", count: config.estimations.length }]
@@ -348,6 +350,16 @@ export function WorkspaceConfigScreen({
             defaultPipeline={config.defaults.pipelineFile}
           />
         </WorkspaceSection>
+
+        {config.autoMerge ? (
+          <WorkspaceSection
+            id="ws-auto-merge"
+            title="Auto-merge"
+            description="Which pull requests the worker merges by itself, and which wait for a person. GitHub only."
+          >
+            <AutoMergeSettingsView autoMerge={config.autoMerge} />
+          </WorkspaceSection>
+        ) : null}
 
         <WorkspaceSection
           id="ws-automations"

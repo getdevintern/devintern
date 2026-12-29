@@ -129,7 +129,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`). Covers GET /api/runs/:id and /suggestions, `worker runs suggestions --json`, and a report trimmed past the block.
+- Evidence: `tests/local/dashboard-run-suggestions.test.ts` (`bun run --filter @devintern/e2e test`). Covers GET /api/runs/:id and /suggestions, `worker runs suggestions --json`, the `delivered` counts in GET /api/runs and `worker runs --json`, and a report trimmed past the block.
 - Missing: Observed (unconfirmed intent): an ad-hoc task is not told about suggestions, but a block it prints anyway is stored too; `docs/code/automations.md` describes them for scheduled and manual runs only. Also uncovered: a scheduled (not manual) run, the 10-item cap, invalid JSON.
 - Last reviewed: 2026-12-23
 
