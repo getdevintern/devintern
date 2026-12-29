@@ -10,6 +10,7 @@ import {
   flush,
   NotificationHarness,
 } from "@/components/notifications/notification-fixtures.test-helpers";
+import { requestSuggestionsFocus } from "@/components/overview/focus";
 import { AccessProvider } from "@/lib/access";
 import type { AccessLevel } from "@/lib/access";
 import type { OpenRunSuggestion, OpenSuggestionsResponse } from "@/lib/api-suggestions";
@@ -72,6 +73,12 @@ test("lists open suggestions under an empty list, linking each to its run", asyn
   expect(section()).not.toBeNull();
   await page.click(page.button("Activity"));
   expect(section()).toBeNull();
+});
+
+test("takes focus when arriving from the overview", async () => {
+  requestSuggestionsFocus();
+  await renderInbox({ suggestions: [suggestion(37, "Tighten the schedule")], total: 1 });
+  expect(page.window.document.activeElement?.id).toBe("inbox-suggestions-heading");
 });
 
 test("says how many suggestions are not shown", async () => {

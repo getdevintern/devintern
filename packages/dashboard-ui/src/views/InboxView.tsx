@@ -355,7 +355,9 @@ export function InboxView() {
         </section>
       )}
 
-      {tab === "needs_you" || tab === "all" ? <InboxSuggestions now={now} /> : null}
+      {tab === "needs_you" || tab === "all" ? (
+        <InboxSuggestions now={now} listReady={data !== null || error !== null} />
+      ) : null}
 
       <MutedGroups actionsEnabled={actionsEnabled} />
       <MuteDialog target={muteTarget} onClose={() => setMuteTarget(null)} />
