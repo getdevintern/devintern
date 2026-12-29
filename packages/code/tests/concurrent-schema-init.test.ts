@@ -163,7 +163,7 @@ describe("several processes opening one state database", () => {
       target: "worker-state",
       create: (dbPath) => new WorkerState(dbPath).close(),
       dropped: {
-        ci_fix_state: ["rerun_sha", "rerun_accepted"],
+        ci_fix_state: ["rerun_sha", "rerun_accepted", "base_hold"],
         actioned_tasks: ["verified", "pending", "transition_status"],
       },
     },

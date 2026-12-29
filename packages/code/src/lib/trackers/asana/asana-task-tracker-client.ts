@@ -9,8 +9,13 @@
  * estimation is comment-only.
  */
 
-import { fetchWithPinnedAuth, AsanaClient, parseAsanaTaskFilters } from "@devintern/task-trackers";
-import type { AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
+import {
+  AsanaClient,
+  attachmentHttpError,
+  fetchWithPinnedAuth,
+  parseAsanaTaskFilters,
+} from "@devintern/task-trackers";
+import type { AsanaAttachment, AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -35,9 +40,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
-import path from "path";
+import { saveAttachments } from "../shared/save-attachments";
 
 /** Status names treated as "complete the task" rather than a section move. */
 const COMPLETE_STATUS_NAMES = new Set(["done", "complete", "completed", "closed"]);
@@ -61,6 +64,14 @@ export function parseAsanaTaskReference(value: string): string | null {
   if (bareMatch) return bareMatch[1];
 
   return null;
+}
+
+/**
+ * Stable link to an attachment. `download_url` is signed anew on every read, so
+ * it can neither identify a file nor be shown to the agent.
+ */
+function attachmentLink({ gid, permanent_url }: AsanaAttachment): string {
+  return permanent_url || `https://app.asana.com/app/asana/-/get_asset?asset_id=${gid}`;
 }
 
 export class AsanaTaskTrackerClient implements TaskTrackerClient {
@@ -221,6 +232,7 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
       linkedResources,
       relatedIssues,
       comments,
+      // Asana tasks do not carry their attachments; see `listAttachments`.
       attachments: [],
     };
   }
@@ -229,37 +241,45 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
+  async listAttachments(taskKey: string): Promise<FormattedTaskDetails["attachments"]> {
+    return (await this.fetchFileAttachments(taskKey)).map((attachment) => ({
+      id: attachment.gid,
+      filename: attachment.name || attachment.gid,
+      content: attachmentLink(attachment),
+    }));
+  }
+
+  /** @returns Map of stable attachment link to local file path. */
   async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+    const attachments = await this.fetchFileAttachments(taskKey);
+    return saveAttachments(
+      attachments.map((attachment) => ({
+        id: attachment.gid,
+        link: attachmentLink(attachment),
+        names: [attachment.name, attachment.gid],
+        read: () => this.readAttachment(attachment),
+      })),
+      outputDir,
+    );
+  }
+
+  /** A task's attachments without plain links, which are not files. */
+  private async fetchFileAttachments(taskKey: string): Promise<AsanaAttachment[]> {
     const attachments = await this.asanaClient.getAttachments(this.toTaskGid(taskKey));
-    const result = new Map<string, string>();
+    return attachments.filter((attachment) => attachment.resource_subtype !== "external");
+  }
 
-    for (const attachment of attachments) {
-      if (!attachment.download_url) continue;
-      try {
-        // `download_url` is usually a pre-signed or external URL, which must
-        // not see the token.
-        const response = await fetchWithPinnedAuth(
-          attachment.download_url,
-          { Authorization: `Bearer ${this.apiToken}` },
-          (url) => url.origin === "https://app.asana.com",
-        );
-        if (!response.ok) continue;
-        const buffer = await response.arrayBuffer();
-        const target = resolveAttachmentPath(
-          outputDir,
-          attachment.name,
-          path.basename(new URL(attachment.download_url).pathname),
-        );
-        if (!target) continue;
-        mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
-      } catch {
-        // Skip attachments that fail to download
-      }
-    }
-
-    return result;
+  private async readAttachment({ download_url }: AsanaAttachment): Promise<ArrayBuffer> {
+    if (!download_url) throw new Error("Asana provides no download for this file");
+    // `download_url` is usually a pre-signed or external URL, which must not
+    // see the token.
+    const response = await fetchWithPinnedAuth(
+      download_url,
+      { Authorization: `Bearer ${this.apiToken}` },
+      (url) => url.origin === "https://app.asana.com",
+    );
+    if (!response.ok) throw attachmentHttpError(response);
+    return response.arrayBuffer();
   }
 
   async downloadAttachmentsFromContent(

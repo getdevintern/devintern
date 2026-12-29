@@ -3,7 +3,8 @@
  * branch inside the review worktree and leave a committed merge behind. A
  * merge ends one of three ways, each with its own function here: it merges
  * cleanly, `git rerere` replays a recorded resolution, or the agent resolves
- * the conflicts. Every path reinstalls dependencies when the merge changed
+ * the conflicts. A resolution that still has conflict markers is rejected (see
+ * `conflict-markers.ts`). Every path reinstalls dependencies when the merge changed
  * them (see `conflict-dependencies.ts`) and aborts the merge on failure.
  */
 
@@ -18,6 +19,8 @@ import {
   reinstallMergedDependencies,
   stagedBlobIds,
 } from "./conflict-dependencies";
+import { captureMergeConflicts, findLeftoverMarkers } from "./conflict-markers";
+import type { LeftoverMarkers, MergeConflicts } from "./conflict-markers";
 import { buildConflictPrompt, buildReplayedResolutionFixPrompt } from "./conflict-prompts";
 import { withHookOutputFile } from "./hook-output-excerpt";
 
@@ -85,6 +88,62 @@ async function unmergedFiles(workDir: string): Promise<string[]> {
 }
 
 /**
+ * Undo a merge that may already be committed: the branch returns to its
+ * pre-merge commit. Local only; nothing has been pushed at this point.
+ */
+async function undoMerge(merge: MergeInProgress): Promise<void> {
+  await abortMerge(merge.workDir);
+  if (merge.preMergeHead) {
+    await Utils.executeGitCommand(["reset", "--hard", merge.preMergeHead], { cwd: merge.workDir });
+  }
+}
+
+/**
+ * Undo the merge when its result still has conflict markers, whether it is
+ * staged or already committed. `resolver` names who left them.
+ */
+async function rejectLeftoverMarkers(
+  merge: MergeInProgress,
+  conflicts: MergeConflicts,
+  resolver: "agent" | "replayed resolution",
+): Promise<MergeAttempt | null> {
+  let leftovers: LeftoverMarkers[];
+  try {
+    let result = "HEAD";
+    if (await mergeIsPending(merge.workDir)) {
+      const tree = await Utils.executeGitCommand(["write-tree"], { cwd: merge.workDir });
+      if (!tree.success) throw new Error(`git write-tree failed: ${tree.error}`);
+      result = tree.output;
+    }
+    leftovers = await findLeftoverMarkers(conflicts, result);
+  } catch (error) {
+    await undoMerge(merge);
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      kind: "aborted",
+      message: `could not check the merge for conflict markers: ${reason}; merge aborted`,
+    };
+  }
+  if (leftovers.length === 0) return null;
+
+  // `git rerere` may have recorded this resolution; replaying it would fail
+  // every retry before the agent sees the conflict. It needs the index as it
+  // is now, so forget before undoing. Fails harmlessly when nothing is recorded.
+  for (const path of new Set(leftovers.map((leftover) => leftover.conflictedPath))) {
+    await Utils.executeGitCommand(["--literal-pathspecs", "rerere", "forget", "--", path], {
+      cwd: merge.workDir,
+    });
+  }
+  await undoMerge(merge);
+  const paths = [...new Set(leftovers.map((leftover) => leftover.path))];
+  const listed = paths.slice(0, 5).join(", ") + (paths.length > 5 ? ", …" : "");
+  return {
+    kind: "aborted",
+    message: `${resolver} left conflict markers in ${listed}; merge aborted`,
+  };
+}
+
+/**
  * Dependency files that differ from the pre-merge HEAD. Without a pre-merge
  * revision the diff cannot be scoped; fall back to treating dependency files
  * as changed (reinstalling is the safe side).
@@ -139,6 +198,7 @@ async function commitPendingMerge(
  */
 async function finishReplayedMergeWithAgent(
   merge: MergeInProgress,
+  conflicts: MergeConflicts,
   hookError: string | undefined,
 ): Promise<MergeAttempt> {
   console.log(
@@ -169,11 +229,12 @@ async function finishReplayedMergeWithAgent(
     };
   }
 
-  if (await mergeIsPending(merge.workDir)) {
-    // The agent fixed the tree but did not commit; finish the merge.
-    const failed = await commitPendingMerge(merge.workDir, async () => null);
-    if (failed) return failed;
-  }
+  const rejectMarkers = () => rejectLeftoverMarkers(merge, conflicts, "agent");
+  // When the agent fixed the tree but did not commit, finish the merge.
+  const failed = (await mergeIsPending(merge.workDir))
+    ? await commitPendingMerge(merge.workDir, rejectMarkers)
+    : await rejectMarkers();
+  if (failed) return failed;
   return { kind: "ok", outcome: "resolved" };
 }
 
@@ -243,11 +304,14 @@ async function commitReplayedResolution(
     return { kind: "aborted", message: `merge failed: ${mergeError}` };
   }
   console.log(`♻️  Conflicts auto-resolved from a previous identical merge; committing`);
+  const conflicts = await captureMergeConflicts(merge.workDir);
   const staged = stageWorkTreeChanges(merge.workDir);
   if (!staged.success) {
     await abortMerge(merge.workDir);
     return { kind: "aborted", message: `staging failed: ${staged.error}` };
   }
+  const rejected = await rejectLeftoverMarkers(merge, conflicts, "replayed resolution");
+  if (rejected) return rejected;
   // The commit below runs pre-commit hooks: install the merged lockfile first.
   const changed = await dependencyChanges(merge);
   if (needsInstall(changed)) {
@@ -262,7 +326,7 @@ async function commitReplayedResolution(
     // The replayed resolution failed the pre-commit hook. Aborting here
     // would loop forever: every retry replays the same recorded resolution
     // and hits the same hook failure without the agent ever seeing it.
-    return await finishReplayedMergeWithAgent(merge, commit.error);
+    return await finishReplayedMergeWithAgent(merge, conflicts, commit.error);
   }
   return { kind: "ok", outcome: "resolved" };
 }
@@ -295,6 +359,7 @@ async function resolveConflictsWithAgent(
     }
   }
 
+  const conflicts = await captureMergeConflicts(merge.workDir);
   console.log(`⚔️  ${conflictedFiles.length} conflicted file(s); handing to the agent`);
   const agentResult = await runAgentOnMerge(
     merge,
@@ -325,6 +390,8 @@ async function resolveConflictsWithAgent(
     // pre-commit hooks, so install the resolved dependencies first (the
     // agent may have skipped the install the prompt asked for).
     const failed = await commitPendingMerge(merge.workDir, async () => {
+      const rejected = await rejectLeftoverMarkers(merge, conflicts, "agent");
+      if (rejected) return rejected;
       const resolvedChanges = await dependencyChanges(merge);
       if (!(await installIsStale(merge.workDir, installedFor, resolvedChanges, stagedBlobIds))) {
         return null;
@@ -340,6 +407,9 @@ async function resolveConflictsWithAgent(
       return null;
     });
     if (failed) return failed;
+  } else {
+    const rejected = await rejectLeftoverMarkers(merge, conflicts, "agent");
+    if (rejected) return rejected;
   }
 
   // The merge is committed. Before push (pre-push hook, hook-fix agent),

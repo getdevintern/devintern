@@ -263,6 +263,48 @@ describe("worker log tailing", () => {
     expect(result.truncated).toBe(true);
   });
 
+  test("timestamp-only stderr lines do not count as errors or displace real ones", () => {
+    writeFileSync(
+      join(dir, "worker.stderr.log"),
+      "2026-01-01T00:00:01.000Z ❌ real error\n" +
+        "2026-01-01T00:00:02.000Z \n" +
+        "2026-01-01T00:00:03.000Z \x1b[31m\x1b[0m\n",
+      "utf8",
+    );
+    const result = readWorkerLogs({ dirs: [dir], limit: 2, level: "error" });
+    expect(result.entries.map((entry) => entry.message)).toEqual(["❌ real error"]);
+    expect(result.levelCounts).toEqual({ info: 0, warn: 0, error: 1 });
+    expect(result.truncated).toBe(false);
+  });
+
+  test("timestamp-only stdout lines do not use up the limit or change the order", () => {
+    writeFileSync(
+      join(dir, "worker.stdout.log"),
+      "2026-01-01T00:00:01.000Z out first\n" +
+        "2026-01-01T00:00:03.000Z out second\n" +
+        "2026-01-01T00:00:04.000Z \n".repeat(5),
+      "utf8",
+    );
+    writeFileSync(
+      join(dir, "worker.stderr.log"),
+      "2026-01-01T00:00:02.000Z \n2026-01-01T00:00:02.000Z ❌ err between\n",
+      "utf8",
+    );
+    const all = readWorkerLogs({ dirs: [dir], limit: 3 });
+    expect(all.entries.map((entry) => entry.message)).toEqual([
+      "out first",
+      "❌ err between",
+      "out second",
+    ]);
+    expect(all.entries.map((entry) => entry.index)).toEqual([0, 1, 2]);
+    expect(all.levelCounts).toEqual({ info: 2, warn: 0, error: 1 });
+    expect(all.truncated).toBe(false);
+
+    const newest = readWorkerLogs({ dirs: [dir], limit: 2 });
+    expect(newest.entries.map((entry) => entry.message)).toEqual(["❌ err between", "out second"]);
+    expect(newest.truncated).toBe(true);
+  });
+
   test("interleaves streams round-robin when timestamps are absent", () => {
     writeFileSync(join(dir, "worker.stdout.log"), "out a\nout b\n", "utf8");
     writeFileSync(join(dir, "worker.stderr.log"), "err a\nerr b\n", "utf8");

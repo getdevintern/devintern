@@ -1,10 +1,25 @@
 # Changelog
 
-## [Unreleased]
+## [2.9.0] - 2026-12-29
+
+Owner-only credential files, Kimi Code support, and more reliable agent runs.
+
+### Added
+
+- The `kimi` harness works with Kimi Code as well as the older `kimi-cli`. devpm detects which one is installed and passes the flags it accepts.
+- `AGENT_CLI_PATH` can start with `~/`, `$HOME/`, or `${HOME}/`.
+
+### Fixed
+
+- `.devintern-pm/.env` is written readable only by you (0600) by `devpm init` and `devpm connect`, including when the file already exists with wider permissions. Windows keeps its default access.
+- Raw agent output saved after a parse failure goes to an owner-only file in a private temporary folder. The error message shows the full path.
+- An empty 403 response from Linear now explains that a proxy or firewall probably blocked the request, and which host to allow.
+- Slow agent CLI starts no longer lead to wrong flags as easily: version detection waits up to 15 seconds instead of 5, and an unanswered check is repeated on the next run.
+- When an agent run times out or stops on a usage limit, devpm waits for the agent and the processes it started to end, and kills them if they don't.
 
 ### Deprecated
 
-- `GITHUB_OWNER` for GitHub Issues projects. If `.devintern-pm/.env` sets a bare `GITHUB_REPO=my-app` plus `GITHUB_OWNER=acme`, replace both with `GITHUB_REPO=acme/my-app`. devpm prints a warning with the exact replacement while your config still uses it. Support ends in devpm 2.11.0.
+- `GITHUB_OWNER` for GitHub Issues projects. If `.devintern-pm/.env` sets a bare `GITHUB_REPO=my-app` plus `GITHUB_OWNER=acme`, replace both with `GITHUB_REPO=acme/my-app`. devpm prints a warning with the exact replacement while your config still uses it, also in interactive mode. Support ends in devpm 2.11.0 (DEV-212).
 
 ## [2.8.0] - 2026-12-22
 

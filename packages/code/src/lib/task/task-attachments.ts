@@ -2,6 +2,7 @@
  * Download a task's attachments before the agent runs.
  */
 
+import { attachmentFailureReason } from "@devintern/task-trackers";
 import type { DetailedRelatedIssue, FormattedTaskDetails } from "../../types/task-tracker";
 import type { TaskTrackerClient } from "../trackers/client";
 
@@ -16,7 +17,10 @@ function scannableBody(rendered: string | undefined, raw: unknown): string {
 
 /**
  * Download direct attachments, then any referenced in the description, comments,
- * and related issues.
+ * and related issues. A failure to read the direct attachments is reported, and
+ * the run goes on without them.
+ *
+ * Fills in `taskDetails.attachments` for trackers that list them separately.
  *
  * @returns Map of downloaded attachments to their local paths.
  */
@@ -30,9 +34,18 @@ export async function downloadTaskAttachments(input: {
   const { tracker, taskKey, taskDetails, relatedIssues, attachmentDir } = input;
 
   let attachmentMap = new Map<string, string>();
-  if (taskDetails.attachments.length > 0) {
-    console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
-    attachmentMap = await tracker.downloadAttachments(taskKey, attachmentDir);
+  try {
+    if (tracker.listAttachments) {
+      taskDetails.attachments = await tracker.listAttachments(taskKey);
+    }
+    if (taskDetails.attachments.length > 0) {
+      console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
+      attachmentMap = await tracker.downloadAttachments(taskKey, attachmentDir);
+    }
+  } catch (error) {
+    console.warn(
+      `⚠️  Could not read the attachments of ${taskKey}: ${attachmentFailureReason(error)}`,
+    );
   }
 
   const content = [

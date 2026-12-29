@@ -100,6 +100,14 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent): from the client code, `AsanaClient.getEvents` does not read `Retry-After` and does not use `fetchWithRetry`, so a rate-limited worker asks again at its next poll interval. The test sends `Retry-After: 1` and asserts nothing about the delay.
 - Last reviewed: 2026-12-28
 
+### Asana: task files download from their signed URLs, with the token kept on `app.asana.com`
+
+- Surface: External dependency: Asana attachments endpoint and file storage
+- Status: `default`
+- Evidence: `tests/local/tracker-asana-attachments.test.ts`, `bun run --filter @devintern/e2e test`
+- Missing: Live `download_url` hosts and expiry, files hosted by third parties (Google Drive, Dropbox), and inline description images.
+- Last reviewed: 2026-12-28
+
 ## Tracker plan status
 
 ### Asana
@@ -222,3 +230,11 @@ Prerequisites: none beyond the built CLI; the only skip is the built-CLI guard.
 bun run --filter @getdevintern/code build
 cd packages/e2e && bun test --timeout 30000 tests/local/worker-asana-poll-errors.test.ts
 ```
+
+### Asana attachments
+
+`tests/local/tracker-asana-attachments.test.ts` runs the built CLI once through `helpers/attachment-run.ts`, which routes
+the download hosts to two loopback `FakeUploadHost`s and checks that no
+credential is printed or saved. Signed storage URLs, which change on every read, are fetched without the token; a URL on `app.asana.com` gets it and its redirect does not. A file with no `download_url` and a 403 are each warned about and keep their permanent link in the prompt. An `external` link is ignored. Two files called `spec.txt` are both
+kept, `../../escape.txt` stays in the attachment directory, and the prompt links
+every saved file. It skips when `packages/code/dist/index.js` is absent.

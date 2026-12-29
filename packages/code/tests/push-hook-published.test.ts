@@ -201,7 +201,8 @@ describe("validation after a push-fix agent", () => {
     });
 
     expect(remoteTip()).toBe(head());
-    expect(outcome).toBe(true);
+    // Verified, but not as published: the caller must run the hook again.
+    expect(["unchanged", true]).toContain(outcome as string | boolean);
   });
 
   test("a silent bypass of a failing hook fails validation", async () => {

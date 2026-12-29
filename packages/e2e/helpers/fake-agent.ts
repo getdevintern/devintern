@@ -606,7 +606,8 @@ if (mode === "auto-review-fix") {
 // the fixture's pre-commit hook rejects. `E2E_HOOK_FIX` picks the outcome:
 // `fix` removes the marker and leaves the commit to the production retry,
 // `fix-commit` also commits itself (through the hook), and `noop` (default)
-// leaves the marker in place so every retry fails the hook again. `push` changes
+// leaves the marker in place so every retry fails the hook again. `edit` also
+// leaves it, but changes another file each turn. `push` changes
 // nothing and pushes HEAD, as an agent does after an intermittent pre-push failure.
 // `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
 if (mode === "hook-fix") {
@@ -632,6 +633,9 @@ if (mode === "hook-fix") {
       }
     }
     console.log("Removed the hook marker from src/greeting.ts.");
+  } else if (behavior === "edit") {
+    writeFileSync("hook-attempt.txt", `${crypto.randomUUID()}\n`);
+    console.log("Changed hook-attempt.txt; the hook marker is still there.");
   } else if (behavior === "push") {
     const push = Bun.spawnSync(["git", "push", "origin", "HEAD"], {
       stdout: "pipe",
@@ -773,8 +777,9 @@ if (mode === "ci" && process.env.E2E_FAIL_CI === "1") {
 }
 // Opt-in failure of the conflict turn, read from a file so a test can change a
 // running worker's agent: `unresolved` finishes normally but leaves the markers
-// and the unmerged index alone, `fail` stages a resolution and then exits
-// non-zero. A missing file, or any other content, resolves the conflict.
+// and the unmerged index alone, `staged-markers` stages the file with its markers
+// and finishes normally, `fail` stages a resolution and then exits non-zero.
+// A missing file, or any other content, resolves the conflict.
 const conflictOutcomeFile = process.env.E2E_AGENT_CONFLICT_OUTCOME_FILE;
 const conflictOutcome =
   mode === "conflict" && conflictOutcomeFile && existsSync(conflictOutcomeFile)
@@ -782,6 +787,11 @@ const conflictOutcome =
     : undefined;
 if (conflictOutcome === "unresolved") {
   console.log("I could not decide between the two greetings.");
+  process.exit(0);
+}
+if (conflictOutcome === "staged-markers") {
+  rewriteGit("add", "-A");
+  console.log("I staged the greeting without resolving it.");
   process.exit(0);
 }
 const replacement =

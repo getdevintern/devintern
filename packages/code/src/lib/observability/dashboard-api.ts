@@ -59,7 +59,7 @@ const STATS_WINDOWS: Record<string, number | null> = {
 
 const DEFAULT_LIMIT = 50;
 
-const LOG_LEVELS: (WorkerLogLevel | "all")[] = ["all", "info", "warn", "error"];
+export const LOG_LEVELS: (WorkerLogLevel | "all")[] = ["all", "info", "warn", "error"];
 const DEFAULT_LOG_LIMIT = 500;
 const MAX_LOG_LIMIT = 1000;
 

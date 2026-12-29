@@ -3,7 +3,7 @@ import { spawnSync } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
-import { isPathWithin } from "../src/sandbox/bun-env.js";
+import { isPathWithin } from "../src/sandbox/workspace-cache.js";
 import type { ResolvedSandbox, SandboxPolicy, SandboxProvider } from "../src/sandbox/types.js";
 import { spawnAgent } from "../src/spawn-agent.js";
 import type { SpawnedAgent } from "../src/spawn-agent.js";

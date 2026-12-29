@@ -26,6 +26,8 @@
  *   CI result. The failed Actions jobs are re-run once per head commit
  *   instead; a failed re-run is a new result and may be repaired. Without a
  *   re-run (no permission, no Actions run) the PR goes to a person at once.
+ * - A failure the base branch has too is not the PR's to repair: the PR waits
+ *   for the base and then gets it merged in (see `ci-base-hold.ts`).
  * - Consecutive failed autofix attempts per PR are capped (`CI_FIX_MAX_
  *   ATTEMPTS`, default 3). On exhaustion the watcher posts an escalation
  *   comment and stops retrying until the head moves again (a human push) —
@@ -38,9 +40,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import type { WebhookQueue } from "../state/webhook-queue";
 import type { CiFixState } from "../state/ci-fix-state";
-import type { AgentPrCloseReason, AgentPrMergeDetails, WorkerState } from "../state/worker-state";
+import type { AgentPrCloseReason, AgentPrMergeDetails } from "../state/worker-state";
 import type { Acquirer } from "../../worker";
 import { classifyAgentPrState, resolveAgentPrMerge } from "../review/agent-pr-reconciler";
 import { parseMaxAttemptsFromEnv } from "./ci-fix-attempts";
@@ -51,6 +52,8 @@ import { CiRerun, failedOnRerun } from "./ci-rerun";
 import { CiRetryBudget } from "./ci-retry-budget";
 import { buildCiFeedback } from "./ci-feedback";
 import type { CiFixResult } from "./ci-fix-cli";
+import { CiBaseHold } from "./ci-base-hold";
+import type { CiFailureWatcherAcquirerOptions } from "./ci-watcher-options";
 import { postCiEscalation } from "./ci-escalation";
 import { parseSnapshot } from "./ci-snapshot";
 
@@ -64,67 +67,6 @@ export { truncateCiLogs } from "./ci-log-excerpt";
 export { CI_GREEN_BACKOFF_SECONDS } from "./ci-green-backoff";
 export { runCiFixViaCli } from "./ci-fix-cli";
 export type { CiFixResult } from "./ci-fix-cli";
-
-export interface CiFailureWatcherAcquirerOptions {
-  intervalSeconds: number;
-  workerState: WorkerState;
-  queue: WebhookQueue;
-  provider: CiProvider;
-  /**
-   * Fix CI failures on one PR given a feedback JSON path (injected for
-   * tests). Resolves success when the fix was committed and pushed.
-   */
-  fixPr: (
-    repo: string,
-    prNumber: number,
-    feedbackPath: string,
-    expectedHeadSha: string,
-  ) => Promise<CiFixResult>;
-  /**
-   * Settle the `in_progress` CI-fix run after a failed `fixPr`. The child that
-   * owns the run may have been killed before it could close it; failing it
-   * here keeps the restart reaper from counting the same attempt twice.
-   */
-  settleCiFixRun?: (repo: string, prNumber: number) => void;
-  /**
-   * The cleaned explanation of the latest repair that made no change on this
-   * head, for the exhausted-attempt comment.
-   */
-  readNoChangeExplanation?: (repo: string, prNumber: number, headSha: string) => string | undefined;
-  /**
-   * Ids of the CI results on this head for which a repair made no change and
-   * explained why. They never start another repair.
-   */
-  readExplainedFailureIds?: (repo: string, prNumber: number, headSha: string) => Set<string>;
-  /** Max consecutive failed autofix attempts per PR (default 3). */
-  maxAttempts?: number;
-  /** Live workspace switch; false suppresses all GitHub polling and fixes. */
-  enabled?: () => boolean;
-  /** Whether the worker is rejecting new jobs; CI is observed but no repair starts. */
-  admissionsBlocked?: () => boolean;
-  /** Clock override for deterministic scheduling tests. */
-  now?: () => number;
-  verbose?: boolean;
-  /** Optional provider-specific watch list; defaults to registered GitHub PRs. */
-  watchedChanges?: () => Array<{ repo: string; prNumber: number }>;
-  /** Optional provider-specific close operation. */
-  markClosed?: (
-    repo: string,
-    prNumber: number,
-    reason?: AgentPrCloseReason,
-    merge?: AgentPrMergeDetails,
-  ) => void;
-  /** Durable key namespace; defaults to `github`. */
-  namespace?: string;
-  /** Human-readable provider label used for missing-log diagnostics. */
-  ciProviderLabel?: string;
-  /** Provider-native display reference, for example `group/project!17`. */
-  describeChange?: (repo: string, prNumber: number) => string;
-  /** Provider-native project path stored in CI feedback. */
-  feedbackRepository?: (repo: string) => string;
-  /** Recovery sentence appended to the exhausted-attempt comment. */
-  escalationRecoveryText?: string;
-}
 
 /** Dedupe source for CI failures (keyed by head SHA + workflow run/status id). */
 const SOURCE = "github:ci";
@@ -153,6 +95,7 @@ interface FreshCiFailures {
   repo: string;
   prNumber: number;
   headSha: string;
+  baseRef?: string;
   fresh: PendingFailure[];
   pending: PendingFailure[];
 }
@@ -179,6 +122,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private authFailures = new CiAuthFailureThrottle(this.name, () => this.now());
   private budget: CiRetryBudget;
   private rerun: CiRerun;
+  private readonly baseHold: CiBaseHold;
   private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: CiFailureWatcherAcquirerOptions) {
@@ -190,6 +134,14 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       this.describe(repo, prNumber),
     );
     this.rerun = new CiRerun(this.name, options.provider);
+    this.baseHold = new CiBaseHold({
+      label: this.name,
+      provider: options.provider,
+      workerState: options.workerState,
+      describe: (repo, prNumber) => this.describe(repo, prNumber),
+      now: () => this.now(),
+      canMergeBase: options.canMergeBase,
+    });
     this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
       held:
         `⏸️  [${this.name}] CI fixes held: the worker is not starting new work ` +
@@ -249,6 +201,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       // Notice a lifted hold even when nothing fails, so the next one is logged.
       this.admissionHold.blocked();
       this.authFailures.beginTick();
+      this.baseHold.beginTick();
       const watchedPrs =
         this.options.watchedChanges?.() ?? this.options.workerState.listOpenAgentPrs();
       this.forgetUnwatched(watchedPrs);
@@ -267,6 +220,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private forgetUnwatched(watchedPrs: Array<{ repo: string; prNumber: number }>): void {
     const watchedKeys = new Set(watchedPrs.map((pr) => this.prKey(pr.repo, pr.prNumber)));
     this.greenBackoff.retain(watchedKeys);
+    this.baseHold.retain(watchedKeys);
     this.authFailures.forgetUnwatched(new Set(watchedPrs.map((pr) => pr.repo)));
   }
 
@@ -317,6 +271,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     const watched = this.options.watchedChanges?.() ?? this.options.workerState.listOpenAgentPrs();
     if (!watched.some((change) => change.repo === repo && change.prNumber === prNumber)) return;
     this.busy = true;
+    this.baseHold.beginTick();
     const key = this.prKey(repo, prNumber);
     try {
       const outcome = await this.pollPr(repo, prNumber, { ciQueried: false });
@@ -405,6 +360,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       }
       return "active";
     }
+
+    if (await this.baseHold.holds({ ...params, failures: fresh }, state)) return "active";
 
     // Normally marked handled right after the repair; still fresh only when
     // the worker died in between.
@@ -650,7 +607,8 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       return "active";
     }
 
-    return this.handleFreshCiFailures({ repo, prNumber, headSha, fresh, pending });
+    const baseRef = prResult.data?.baseRef;
+    return this.handleFreshCiFailures({ repo, prNumber, headSha, baseRef, fresh, pending });
   }
 
   /**

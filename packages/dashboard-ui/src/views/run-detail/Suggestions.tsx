@@ -3,7 +3,8 @@
  * in its final report, as cards a person can act on. Delegate (task kind)
  * opens the New task dialog prefilled; Discuss opens the assistant with the
  * suggestion quoted; Dismiss and Reopen set the status. Callers below `act`
- * see the cards without any actions.
+ * see the cards without any actions. The inbox rows (`views/InboxSuggestions`)
+ * reuse the actions, the access rule and the Delegate dialog from here.
  */
 
 import { useState } from "react";
@@ -14,12 +15,14 @@ import { StatusPill } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { useAccessGate } from "@/lib/access";
 import { createTask } from "@/lib/api-create-task";
-import type { CreateTaskResult } from "@/lib/api-create-task";
+import type { CreatedTask, CreateTaskResult } from "@/lib/api-create-task";
 import type { RunRecord } from "@/lib/api";
 import { setSuggestionStatus } from "@/lib/api-suggestions";
 import type { RunSuggestion, SuggestionKind } from "@/lib/api-suggestions";
 import { openAssistant } from "@/lib/assistant-bus";
 import { runAskContext } from "@/lib/assistant-context";
+import type { SubjectContext } from "@/lib/assistant-context";
+import { isDemoMode } from "@/lib/demo";
 import { Markdown } from "@/lib/markdown";
 
 export const KIND_LABELS: Record<SuggestionKind, string> = {
@@ -109,6 +112,127 @@ function StatusNote({ suggestion }: { suggestion: RunSuggestion }) {
   return null;
 }
 
+/** What the caller may do with suggestions; nothing in the read-only demo. */
+export function useSuggestionAccess(): { canAct: boolean; canAdmin: boolean } {
+  const act = useAccessGate("act");
+  const admin = useAccessGate("admin");
+  const live = !isDemoMode();
+  return { canAct: live && act.allowed, canAdmin: live && admin.allowed };
+}
+
+/** Delegate, Discuss, Dismiss and Reopen for one suggestion, as its kind and status allow. */
+export function SuggestionActions({
+  suggestion,
+  context,
+  canAdmin,
+  busy,
+  onDelegate,
+  onStatus,
+  buttonClassName,
+}: {
+  suggestion: RunSuggestion;
+  /** The run a Discuss chat is about. */
+  context: SubjectContext;
+  canAdmin: boolean;
+  busy: boolean;
+  onDelegate: () => void;
+  onStatus: (action: "dismiss" | "reopen") => void;
+  buttonClassName?: string;
+}) {
+  const discuss = () => {
+    const draft = suggestionQuote(suggestion);
+    if (suggestion.kind === "config") {
+      // Workspace changes go through the workspace assistant (admin), about this run.
+      openAssistant({ kind: "workspace", pageContext: context, draft });
+    } else {
+      openAssistant({ kind: "ask", context, draft });
+    }
+  };
+  const needsAdmin = suggestion.kind === "config" && !canAdmin;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {suggestion.kind === "task" && suggestion.status === "open" ? (
+        <Button
+          type="button"
+          size="sm"
+          className={buttonClassName}
+          disabled={busy}
+          onClick={onDelegate}
+        >
+          <Send aria-hidden="true" />
+          Delegate
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className={buttonClassName}
+        disabled={needsAdmin}
+        title={needsAdmin ? "Changing the workspace needs admin access" : undefined}
+        onClick={discuss}
+      >
+        <MessageSquare aria-hidden="true" />
+        Discuss
+      </Button>
+      {suggestion.status === "open" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={buttonClassName}
+          disabled={busy}
+          onClick={() => onStatus("dismiss")}
+        >
+          Dismiss
+        </Button>
+      ) : null}
+      {suggestion.status === "dismissed" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className={buttonClassName}
+          disabled={busy}
+          onClick={() => onStatus("reopen")}
+        >
+          Reopen
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The New task dialog for the suggestion being delegated, linked to it and its run. */
+export function DelegateSuggestionDialog({
+  suggestion,
+  onClose,
+  onCreated,
+}: {
+  /** Null while closed. */
+  suggestion: RunSuggestion | null;
+  onClose: () => void;
+  onCreated: (task: CreatedTask) => void;
+}) {
+  return (
+    <NewTaskDialog
+      open={suggestion !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      prefill={
+        suggestion
+          ? { repo: suggestion.repo, title: suggestion.title, body: suggestion.body }
+          : undefined
+      }
+      lineage={
+        suggestion ? { parentRunId: suggestion.runId, suggestionId: suggestion.id } : undefined
+      }
+      onCreated={onCreated}
+    />
+  );
+}
+
 interface CardProps {
   run: RunRecord;
   suggestion: RunSuggestion;
@@ -132,16 +256,6 @@ function SuggestionCard({
   onDelegate,
   onStatus,
 }: CardProps) {
-  const open = suggestion.status === "open";
-  const discuss = () => {
-    const draft = suggestionQuote(suggestion);
-    if (suggestion.kind === "config") {
-      // Workspace changes go through the workspace assistant (admin), about this run.
-      openAssistant({ kind: "workspace", pageContext: runAskContext(run), draft });
-    } else {
-      openAssistant({ kind: "ask", context: runAskContext(run), draft });
-    }
-  };
   return (
     <li
       className="space-y-2 rounded-md border border-border px-3 py-2.5"
@@ -175,51 +289,14 @@ function SuggestionCard({
         </div>
       </details>
       {canAct ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {suggestion.kind === "task" && open ? (
-            <Button type="button" size="sm" disabled={busy} onClick={onDelegate}>
-              <Send aria-hidden="true" />
-              Delegate
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={suggestion.kind === "config" && !canAdmin}
-            title={
-              suggestion.kind === "config" && !canAdmin
-                ? "Changing the workspace needs admin access"
-                : undefined
-            }
-            onClick={discuss}
-          >
-            <MessageSquare aria-hidden="true" />
-            Discuss
-          </Button>
-          {suggestion.status === "open" ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => onStatus("dismiss")}
-            >
-              Dismiss
-            </Button>
-          ) : null}
-          {suggestion.status === "dismissed" ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => onStatus("reopen")}
-            >
-              Reopen
-            </Button>
-          ) : null}
-        </div>
+        <SuggestionActions
+          suggestion={suggestion}
+          context={runAskContext(run)}
+          canAdmin={canAdmin}
+          busy={busy}
+          onDelegate={onDelegate}
+          onStatus={onStatus}
+        />
       ) : null}
     </li>
   );
@@ -239,8 +316,7 @@ export function SuggestionsSection({
   suggestions: readonly RunSuggestion[] | undefined;
   onChanged: () => void;
 }) {
-  const act = useAccessGate("act");
-  const admin = useAccessGate("admin");
+  const { canAct, canAdmin } = useSuggestionAccess();
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [chain, setChain] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -297,8 +373,8 @@ export function SuggestionsSection({
             key={suggestion.id}
             run={run}
             suggestion={suggestion}
-            canAct={act.allowed}
-            canAdmin={admin.allowed}
+            canAct={canAct}
+            canAdmin={canAdmin}
             busy={busy}
             selected={selected.has(suggestion.id)}
             onSelect={(on) =>
@@ -314,7 +390,7 @@ export function SuggestionsSection({
           />
         ))}
       </ul>
-      {act.allowed && suggestions.some(isBulkDelegable) ? (
+      {canAct && suggestions.some(isBulkDelegable) ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Button
             type="button"
@@ -345,17 +421,9 @@ export function SuggestionsSection({
           {notice} They are listed under Follow-ups.
         </p>
       ) : null}
-      <NewTaskDialog
-        open={delegating !== null}
-        onOpenChange={(open) => {
-          if (!open) setDelegating(null);
-        }}
-        prefill={
-          delegating
-            ? { repo: delegating.repo, title: delegating.title, body: delegating.body }
-            : undefined
-        }
-        lineage={delegating ? { parentRunId: run.id, suggestionId: delegating.id } : undefined}
+      <DelegateSuggestionDialog
+        suggestion={delegating}
+        onClose={() => setDelegating(null)}
         onCreated={onChanged}
       />
     </section>

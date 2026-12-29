@@ -211,8 +211,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern address-review` (GitHub), `HOOK_RETRIES`
 - Status: `default`
 - Evidence: `tests/local/cli-address-review-hooks.test.ts` (`bun run --filter @devintern/e2e test`): with `HOOK_RETRIES=2` and a `pre-commit` hook the agent never satisfies, two `hook-fix` turns, `Max retries (2) exceeded`, non-zero exit, remote head unchanged, no reaction or reply
-- Missing: Budget exhaustion through repeated `pre-push` rejections. Observed (unconfirmed intent): a `pre-push` fix turn that changes nothing fails its `git push --dry-run` verification and stops after that one turn, leaving the rest of the budget unused (also asserted, with nothing delivered).
-- Last reviewed: 2026-12-22
+- Also covered: the same budget on a `pre-push` hook whose `hook-fix` turns change files without fixing it; a `pre-push` fix turn that changes nothing stops repair after that one turn. Neither delivers anything.
+- Missing: A `pre-push` repair that `pre-commit` rejects (unit-tested only).
+- Last reviewed: 2026-12-28
 
 ### `e2e-cli-diverged-base`
 
@@ -234,9 +235,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: one-shot `devintern <task> --create-pr`, real `pre-push` hook, `--hook-retries`
 - Status: `default`
-- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test tests/local/cli-hook-retries.test.ts`): one rejection, one `hook-fix` turn whose prompt holds the hook's output, one repaired commit on the remote and one PR; a hook that keeps failing after each repair stops at a cap of 2, and one that never passes stops after 0 or 1 turns, all with a non-zero exit naming the pre-push hook, no remote branch and no PR
-- Missing: A hook that passes the local validation and then rejects the real `git push`; hook managers such as lefthook or husky. Offline GitHub fake only, so live behavior is unproven. Observed (unconfirmed intent): when the hook still fails right after a repair turn, the run stops with `Could not fix pre-push hook errors automatically` and leaves the rest of the budget unused (one turn with `--hook-retries 3`, checked by hand), while the docs describe the flag as the number of repair attempts.
-- Last reviewed: 2026-12-26
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test tests/local/cli-hook-retries.test.ts`): one rejection, one `hook-fix` turn whose prompt holds the hook's output, one repaired commit on the remote and one PR; a hook that never passes uses all 3 turns of `--hook-retries 3` when each turn changes files, stops after 1 turn that changes nothing, and gets none with `0`; one that keeps failing after each repair stops at a cap of 2; all with a non-zero exit naming the pre-push hook, no remote branch and no PR
+- Missing: A hook that passes the local validation and then rejects the real `git push`; hook managers such as lefthook or husky. A repair that `pre-commit` rejects is unit-tested only. Offline GitHub fake only, so live behavior is unproven.
+- Last reviewed: 2026-12-28
 
 ### `e2e-cli-prompt-overrides`
 
@@ -250,9 +251,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: one-shot `devintern <task> --create-pr`, `AGENT_HARNESS_TIMEOUT_MINUTES`
 - Status: `default`
-- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM or ignore it; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
-- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child that ignores SIGTERM and does not share the agent's output streams keeps running after the CLI exits, because the SIGKILL step never runs; a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
-- Last reviewed: 2026-12-27
+- Evidence: `tests/local/cli-agent-timeout.test.ts` (`cd packages/e2e && bun test tests/local/cli-agent-timeout.test.ts`): an agent that hangs after editing a file and starting a child process is stopped at the limit with that child, whether both exit on SIGTERM, both ignore it, or only the child does (on its own output), and neither runs once the CLI has exited; the run is `failed` with the timeout as its reason, with no commit, remote branch or PR; the same setup delivers a PR when the agent finishes
+- Missing: The limit in clarity, estimation, review and hook-fix runs; sandboxed agents; worker tasks. The timer is fired by a preload, so the real minutes are not waited for. Stub agent and offline GitHub fake only, so how live agent CLIs react is unproven. Observed (unconfirmed intent, checked by hand): a child in its own session (`setsid`) that holds those streams keeps the CLI waiting past the limit.
+- Last reviewed: 2026-12-28
 
 ### `e2e-cli-harness-transcripts`
 
@@ -317,8 +318,8 @@ per-test marker. With `E2E_HOOK_MARKER` set, the fixture agent's implementation
 edit plants that marker, so the production commit fails through real
 `git commit`. The bundled hook-fix prompt selects the prompt-driven `hook-fix`
 mode, whose outcome `E2E_HOOK_FIX` controls: `fix` removes the marker and leaves
-the commit to the production retry, `fix-commit` also commits itself, and `noop`
-leaves the marker in place. Each repair turn is recorded in
+the commit to the production retry, `fix-commit` also commits itself, `noop`
+changes nothing, and `edit` changes another file but leaves the marker in place. Each repair turn is recorded in
 `E2E_AGENT_INVOCATIONS` as `hook-fix`.
 
 The scenarios prove a repaired retry pushes one marker-free implementation
@@ -336,8 +337,9 @@ the `hook-fix` prompt and not the implementation prompt. The product runs the
 hook locally before it pushes, so that validation is where the first rejection
 happens. One repair delivers one marker-free commit and one PR. For the cap, the
 hook rejects its odd runs only: each repair passes the product's check and the
-next validation fails again until `--hook-retries 2` is used up. Hooks that
-never pass run with 0 and 1 retries. Every failing case checks that the work was
+next validation fails again until `--hook-retries 2` is used up. A hook that
+never passes runs with 0 retries, with 3 and an agent that changes a file each
+turn (all 3 are used), and with 3 and an agent that changes nothing (1 is used). Every failing case checks that the work was
 committed locally while the remote has no task branch and no PR was requested.
 Prerequisites: `git` and the built CLI.
 
@@ -356,8 +358,8 @@ override. The hook rejects `src/greeting.ts` while it carries a per-test marker
 and logs `reject` or `pass`. `E2E_HOOK_MARKER_MODE=review` makes the fake agent
 plant the marker in its review edit, and `E2E_HOOK_FIX_GREETING` makes a fix
 restore the reviewer's greeting. It proves repair on both hooks, the
-`HOOK_RETRIES` cap on the commit side, and that an unrepaired push delivers
-nothing. Prerequisites: `git` and the built CLI.
+`HOOK_RETRIES` cap on both, that a push repair which changes nothing ends after
+one turn, and that an unrepaired push delivers nothing. Prerequisites: `git` and the built CLI.
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -444,7 +446,7 @@ cd packages/e2e && bun test tests/local/cli-prompt-overrides.test.ts
 
 ### Agent timeout
 
-`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child on the same output streams, writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The case that ignores SIGTERM waits for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
+`tests/local/cli-agent-timeout.test.ts` uses the standalone GitHub fixture. A shell stub edits the greeting, starts a child (on the same output streams, except in the case where only the child ignores SIGTERM), writes both process ids to a file and hangs. `helpers/agent-timeout-preload.cjs` makes the CLI's 7-minute agent timer fire once that file exists, so no test depends on how fast the agent starts. The cases that ignore SIGTERM wait for the product's real 10-second step to SIGKILL. The last test keeps the preload and swaps in the fixture agent, which must produce a PR. Cleanup kills any recorded process that is still running. Prerequisites: `git`, `ps` and the built CLI.
 
 ```sh
 bun run --filter @getdevintern/code build

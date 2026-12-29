@@ -204,7 +204,7 @@ export class FakeLinearTracker implements TrackerFixture {
 
   readonly searchFailures = new FakeLinearSearchFailures();
 
-  /** `webhookCreate` mutations received, with failure scripting. */
+  /** Webhooks held and `webhookCreate` mutations received, with failure scripting. */
   readonly webhooks = new FakeLinearWebhooks();
 
   /** Failure injected into blocker reads; see {@link setBlockerFailure}. */
@@ -500,9 +500,8 @@ export class FakeLinearTracker implements TrackerFixture {
     const response =
       operation === "IssueById" && /\binverseRelations\b/.test(query)
         ? this.issueBlockers(query, variables)
-        : operation === "CreateWebhook" && /\bwebhookCreate\s*\(/.test(query)
-          ? this.webhooks.create(variables.input, request.headers.get("authorization"))
-          : this.route(operation, variables);
+        : (this.webhooks.answer(operation, variables, request.headers.get("authorization")) ??
+          this.route(operation, variables));
     this.operations.push(operation ?? "<anonymous>");
     return response;
   }

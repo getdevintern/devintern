@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -6,6 +6,7 @@ import type { LinearClient, LinearIssueDetail } from "@devintern/task-trackers";
 import { TaskFormatter } from "../src/lib/task/formatter";
 import { downloadTaskAttachments } from "../src/lib/task/task-attachments";
 import type { TaskTrackerClient } from "../src/lib/trackers/client";
+import { TrelloTaskTrackerClient } from "../src/lib/trackers/trello/trello-task-tracker-client";
 import { GitHubTaskTrackerClient } from "../src/lib/trackers/github/github-task-tracker-client";
 import { GitLabTaskTrackerClient } from "../src/lib/trackers/gitlab/gitlab-task-tracker-client";
 import { LinearTaskTrackerClient } from "../src/lib/trackers/linear/linear-task-tracker-client";
@@ -170,4 +171,25 @@ describe("downloadTaskAttachments with markdown-native trackers", () => {
       expect(existsSync(path.resolve("/", target))).toBe(true);
     }
   });
+});
+
+test("a tracker that fails to list attachments is reported and the run goes on", async () => {
+  const tracker = new TrelloTaskTrackerClient("k", "t");
+  (tracker as unknown as { trelloClient: object }).trelloClient = {
+    getCardAttachments: async () => {
+      throw new Error("Unable to connect to https://api.trello.com/1/cards/x?key=k&token=t");
+    },
+  };
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const { attachmentMap, prompt } = await materialize(tracker, makeTask("Fix it"));
+
+    expect(attachmentMap.size).toBe(0);
+    expect(prompt).toContain("Fix it");
+    expect(warn.mock.calls).toEqual([
+      ["⚠️  Could not read the attachments of ENG-42: Unable to connect to [url]"],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
 });

@@ -30,10 +30,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: Worker polling, run records, PR retry bound
 - Status: `default`
 - Evidence: `tests/local/worker-bitbucket-delivery.test.ts` (first three cases); `bun test tests/local/worker-bitbucket-delivery.test.ts`
-- Missing: 5xx, rate limit, and expired token in a worker; a worker restart between attempts; live behavior (the fake cannot detect drift in Bitbucket's token types or error bodies).
-  - Observed (unconfirmed intent): an API 400 is re-run three times. `docs/code/worker-troubleshooting.md` says a validation error is recorded as actioned right away; a missing token does behave that way.
-  - Observed (unconfirmed intent): each re-run pushes a new branch (`-attempt-2`, `-attempt-3`), so three failures leave three remote branches with no pull request.
-- Last reviewed: 2026-12-27
+- Missing: Rate limit and expired token in a worker; three retryable failures in a row; a worker restart between attempts; live behavior (the fake cannot detect drift in Bitbucket's token types, status codes, or error bodies).
+- Last reviewed: 2026-12-28
 
 ### `e2e-code-host-bitbucket-open-pr-limit-ignored`: `max_open_prs` is not enforced
 
@@ -69,8 +67,8 @@ Runs a real `devintern worker` that polls a loopback Linear. `origin` is a `bitb
 | Case          | What it proves                                                                                                                                               |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | No token      | One run, branch pushed, no API request, `worker runs --json` reports the reason, ticket not moved to review, no re-run on later polls                        |
-| API 400       | Three failed runs with Bitbucket's reason, a failure comment each, then later polls skip the ticket                                                          |
-| API recovers  | The second attempt opens exactly one pull request, registers it, and moves the ticket to review                                                              |
+| API 400       | One failed run with Bitbucket's reason, one branch, one failure comment, then later polls skip the ticket                                                    |
+| API recovers  | After a 503, the second attempt opens exactly one pull request, registers it, and moves the ticket to review                                                 |
 | Open PR limit | With `max_open_prs = 1`, a second ticket still opens its PR; `worker status` and `worker doctor` say why, and a GitHub repository with a token is not listed |
 
 - Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/worker-bitbucket-delivery.test.ts` from `packages/e2e`.

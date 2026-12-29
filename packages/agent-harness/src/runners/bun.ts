@@ -16,7 +16,7 @@ import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
-import { spawnReapable, reapTree } from "../process-reaper.js";
+import { spawnReapable, stopTree } from "../process-reaper.js";
 import { resolveExecutablePathWithRetry } from "../resolver.js";
 import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
@@ -121,7 +121,10 @@ async function spawnAndCollect(
 
   let stdout = "";
   let stderr = "";
-  const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(proc, "SIGTERM"));
+  let stopping: Promise<void> | undefined;
+  const idleWatch = createUsageLimitIdleWatch(harness, () => {
+    stopping = stopTree(proc);
+  });
   proc.stdout?.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
     events?.write(chunk);
@@ -138,6 +141,7 @@ async function spawnAndCollect(
     proc.on("close", (code) => resolve(code ?? 1));
     proc.on("error", reject);
   }).finally(() => idleWatch.dispose());
+  await stopping;
 
   const usage = classifyHarnessLimit(harness, { exitCode, stdout, stderr });
   if (usage.limited) {

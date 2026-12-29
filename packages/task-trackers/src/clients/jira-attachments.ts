@@ -9,7 +9,8 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
-import { fetchWithRetry, redactText } from "@devintern/utils";
+import { fetchWithRetry } from "@devintern/utils";
+import { attachmentHttpError, warnAttachmentFailed } from "./attachment-failure.ts";
 import { uniqueAttachmentTarget } from "./attachment-target.ts";
 import type { JiraConnection } from "./jira-connection.ts";
 import { mimeTypeFromFilename } from "./mime.ts";
@@ -77,27 +78,6 @@ export async function uploadAttachment(
  */
 const reportedFailures = new WeakMap<ReadonlyMap<string, string>, Set<string>>();
 
-/**
- * Text from Jira or an error, safe for one line of terminal output: no URLs
- * (they may be signed), credentials or control characters.
- */
-function printable(text: string): string {
-  return redactText(text.replace(/\bhttps?:\/\/[^\s"']+/gi, "[url]"))
-    .replace(/\p{C}+/gu, " ")
-    .trim()
-    .slice(0, 200);
-}
-
-function httpError(response: Response): Error {
-  return new Error(`HTTP ${response.status} ${response.statusText}`.trim());
-}
-
-function failureReason(error: unknown): string {
-  // The message quotes the URL, which for a redirect can be a signed path.
-  if ((error as { code?: unknown } | null)?.code === "ERR_INVALID_URL") return "invalid URL";
-  return printable(error instanceof Error ? error.message : String(error)) || "unknown error";
-}
-
 /** Print one warning per attachment that could not be downloaded in this run. */
 function warnDownloadFailed(
   downloaded: ReadonlyMap<string, string>,
@@ -107,8 +87,7 @@ function warnDownloadFailed(
   const reported = reportedFailures.get(downloaded) ?? new Set<string>();
   if (reported.has(attachment.id)) return;
   reportedFailures.set(downloaded, reported.add(attachment.id));
-  const name = printable(attachment.filename ?? "") || attachment.id;
-  console.warn(`⚠️  Could not download attachment ${name}: ${failureReason(error)}`);
+  warnAttachmentFailed(attachment, error);
 }
 
 /**
@@ -140,7 +119,7 @@ export async function downloadAttachment(
   const response = await connection.fetchFromSite(attachment.content);
 
   if (!response.ok) {
-    throw httpError(response);
+    throw attachmentHttpError(response);
   }
 
   const buffer = await response.arrayBuffer();
@@ -241,7 +220,7 @@ async function downloadEmbeddedAttachment(
   let filename: string | undefined;
   try {
     const metadataResponse = await connection.fetchFromSite(url.replace("/content/", "/"));
-    if (!metadataResponse.ok) throw httpError(metadataResponse);
+    if (!metadataResponse.ok) throw attachmentHttpError(metadataResponse);
     const metadata = parseAttachmentMetadata(await metadataResponse.json());
     filename = metadata.filename;
 

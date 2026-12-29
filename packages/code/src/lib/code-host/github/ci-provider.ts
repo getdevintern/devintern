@@ -1,5 +1,6 @@
 import { changedLinesFromPr } from "../change-diff";
 import type {
+  BaseBranchCiReader,
   CiProvider,
   CiConditionalResult,
   CiObservation,
@@ -19,6 +20,7 @@ export interface PolledCiPr {
     /** Head repository; differs from the base repo for fork PRs. */
     repo?: { full_name: string } | null;
   };
+  base?: { ref?: string };
 }
 
 export interface WatchedWorkflowRun {
@@ -61,6 +63,8 @@ export interface CiFailureWatcherGitHub {
   fetchFailingJobLogs(repo: string, sha: string): Promise<string | null>;
   /** Re-run a workflow run's failed jobs (needs the optional `Actions: Write`). */
   rerunFailedJobs?(repo: string, runId: number): Promise<void>;
+  /** CI of the base branch, to recognize failures the PR inherited. */
+  baseBranch?: BaseBranchCiReader;
   /** Best-effort escalation comment on the PR conversation. */
   postComment(repo: string, prNumber: number, body: string): Promise<void>;
 }
@@ -159,6 +163,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
               mergedAt: result.data.merged_at,
               changedLines: changedLinesFromPr(result.data),
               headSha: result.data.head?.sha,
+              baseRef: result.data.base?.ref,
               headRepository: result.data.head?.repo?.full_name,
             }
           : null,
@@ -185,6 +190,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
     ],
     fetchFailingJobLogs: (repo, sha) => client.fetchFailingJobLogs(repo, sha),
     ...(rerunFailedJobs ? { rerunFailedJobs } : {}),
+    ...(client.baseBranch ? { baseBranch: client.baseBranch } : {}),
     postComment: (repo, number, body) => client.postComment(repo, number, body),
   };
 }

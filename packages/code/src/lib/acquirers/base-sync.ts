@@ -123,6 +123,11 @@ export interface BaseSyncSettings {
   queue: WebhookQueue;
   github: BaseSyncGitHub;
   resolveConflicts?: ResolveConflicts;
+  /**
+   * Whether this PR head wants its base merged in although GitHub does not
+   * report it conflicting or behind (its CI ran against a base since fixed).
+   */
+  baseMergeRequested?: (repo: string, prNumber: number, headSha: string) => boolean;
   conflictResolution?: ConflictResolutionMode;
   conflictSchedule?: CronOrIntervalSchedule;
   quietPeriodSeconds?: number;
@@ -150,6 +155,8 @@ interface BaseSyncTarget {
   baseSha: string;
   /** Teammate PR (team-PR base sync); affects eligibility and logging. */
   external?: boolean;
+  /** The merge was asked for, whatever GitHub's mergeability verdict. */
+  requested?: boolean;
 }
 
 /** A target cleared to run, with the refs re-read just before execution. */
@@ -352,7 +359,10 @@ export class BaseSyncScheduler {
     // usable here — the field can lag the real branch tip for days, which
     // makes branches cut from newer main look "already included" and skips
     // them forever. "unknown" just means GitHub is recomputing after a push.
-    if (!needsBaseSync(pr.mergeable_state)) {
+    const reported = needsBaseSync(pr.mergeable_state);
+    target.requested =
+      !opts.external && this.settings.baseMergeRequested?.(repo, prNumber, pr.head.sha) === true;
+    if (!reported) {
       // A definitive non-conflicting verdict means the conflict is gone
       // without a worker run (a human pushed, or merged the base): clear any
       // exhaustion row from an earlier restart loop. An exhausted event never
@@ -360,12 +370,13 @@ export class BaseSyncScheduler {
       // PR clears it. "unknown"/missing must only wait: the PR may still
       // conflict, and the event stays paused until GitHub recomputes.
       this.clearBaseSyncExhaustionIfClean(repo, prNumber, pr.mergeable_state);
-      return;
+      if (!target.requested) return;
     }
 
     if (!(await this.baseSyncEventOpen(target, pr.base.ref))) return;
     const now = this.now();
-    if (!this.readyToRun(target, now)) return;
+    // A requested merge without a conflict needs no agent, so no window either.
+    if (!this.readyToRun(target, now, reported)) return;
 
     // Re-fetch immediately before execution. Any movement leaves the current
     // event pending and consumes no retry; a new base supersedes it immediately.
@@ -404,7 +415,7 @@ export class BaseSyncScheduler {
    * its retry backoff, inside the scheduled window (scheduled mode), past the
    * quiet period, and within the capacity and concurrency limits.
    */
-  private readyToRun(target: BaseSyncTarget, now: number): boolean {
+  private readyToRun(target: BaseSyncTarget, now: number, windowed: boolean): boolean {
     const event = this.observe(target, now);
     if (event.status !== "pending") return false;
     // A conflict first seen (or whose head moved) while a scheduled window
@@ -424,7 +435,7 @@ export class BaseSyncScheduler {
     // `devintern resolve-conflicts <pr-url>` still runs on demand; once the
     // PR is no longer conflicting, the mergeability check keeps the queued
     // event out of execution without spending tokens.
-    if (this.settings.conflictSchedule && !windowOpen) return false;
+    if (windowed && this.settings.conflictSchedule && !windowOpen) return false;
 
     const quietMs = (this.settings.quietPeriodSeconds ?? 30) * 1000;
     if (now - event.headObservedAt < quietMs) return false;
@@ -449,7 +460,7 @@ export class BaseSyncScheduler {
     // Mergeability resolved itself while we waited (someone else synced the
     // branch): nothing left to do.
     if (fresh.mergeable_state === "unknown" || !fresh.mergeable_state) return STOP;
-    if (!needsBaseSync(fresh.mergeable_state)) {
+    if (!needsBaseSync(fresh.mergeable_state) && !target.requested) {
       this.completeResolvedEvent(target);
       return STOP;
     }

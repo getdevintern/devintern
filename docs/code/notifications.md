@@ -4,7 +4,7 @@ sidebarLabel: "Notifications"
 description: "Use when you want to hear about failed or escalated worker runs without keeping the dashboard open: desktop notifications, Slack, a JSON webhook, a daily digest, and a weekly recap."
 section: "Automation"
 order: 4.1
-dateModified: 2026-12-25
+dateModified: 2026-12-28
 ---
 
 # Notifications: Desktop, Slack, and Webhooks
@@ -48,9 +48,14 @@ The **Notification delivery** row lists each channel and whether it can send fro
 - No message when a notification resolves on its own, unless the channel sets `notify_resolved = true`.
 - When a channel is turned on, notifications from before that are not sent.
 
+The [Worker Pilot](worker.md#worker-pilot-and-licenses) and access notices (`worker_access`) are high severity:
+
+- **Your Worker Pilot ends in …**: sent once when 72 hours or less are left, with totals only for the last 14 days.
+- **The worker is not taking new work**: sent when access is lost while the worker runs, and resolved when it returns. A temporary license server problem is reported only if it is still there 5 minutes later.
+
 Each message has the title, the short cause, the repository, and a link to the run or plan (or the inbox) in the dashboard. A plan question also shows the recommended answer and why, when it has one. Tokens and other secrets are removed before anything leaves the machine.
 
-By default a channel sends only **high** severity items: failures, escalations, exhausted retries, broken automations, unhealthy sources, and DevIntern errors. Set `min_severity = "normal"` to also get informational items, such as PRs opened or auto-merged.
+By default a channel sends only **high** severity items: failures, escalations, exhausted retries, broken automations, unhealthy sources, worker access notices, and DevIntern errors. Set `min_severity = "normal"` to also get informational items, such as PRs opened or auto-merged.
 
 ### Daily digest
 
@@ -85,7 +90,7 @@ All keys are optional. A channel table that is present is turned on.
 | `url` / `url_env` (webhook)   | `url_env = "DEVINTERN_NOTIFICATION_WEBHOOK_URL"` | Endpoint, inline or from a `.env` variable. Use `url_env` when the URL contains a token. |
 | `secret_env` (webhook)        | none                        | `.env` variable with a signing secret. Each request then carries `X-DevIntern-Signature: sha256=<HMAC of the body>`. |
 
-Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`, `harness_limit_cleared`, `plan_question`, `plan_blocked`, `plan_report`.
+Kinds: `escalated`, `retries_exhausted`, `automation_broke`, `work_spawned`, `pr_opened`, `pr_auto_merged`, `source_unhealthy`, `internal_error`, `harness_limit_cleared`, `plan_question`, `plan_blocked`, `plan_report`, `worker_access`.
 
 ### Webhook payload
 

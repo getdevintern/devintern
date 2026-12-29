@@ -14,7 +14,7 @@ import { UsageLimitError } from "../detect-usage-limit.js";
 import { assertModeSupported } from "../modes.js";
 import { buildHarnessInvocation } from "../probe.js";
 import { buildPromptArgs } from "../prompt-args.js";
-import { spawnReapable, reapTree } from "../process-reaper.js";
+import { spawnReapable, stopTree } from "../process-reaper.js";
 import { resolveExecutablePathWithRetry } from "../resolver.js";
 import { assertRunFeaturesSupported } from "../run-features.js";
 import { createAgentEventStream } from "../stream-events.js";
@@ -129,7 +129,11 @@ export async function runAgentNode(
       let stdout = "";
       let stderr = "";
       let timedOut = false;
-      const idleWatch = createUsageLimitIdleWatch(harness, () => reapTree(proc, "SIGTERM"));
+      let stopping: Promise<void> | undefined;
+      const stop = (): void => {
+        stopping = stopTree(proc);
+      };
+      const idleWatch = createUsageLimitIdleWatch(harness, stop);
 
       const markOutput = (stream: "stdout" | "stderr", chunk: string): void => {
         if (!gotOutput && chunk.length > 0) {
@@ -147,12 +151,7 @@ export async function runAgentNode(
           console.error(
             `\n⏰ ${harness.displayName} process timed out after ${timeoutMinutes} minutes, killing...`,
           );
-          reapTree(proc, "SIGTERM");
-          setTimeout(() => {
-            if (!proc.killed) {
-              reapTree(proc, "SIGKILL");
-            }
-          }, 10_000);
+          stop();
         },
         timeoutMinutes * 60 * 1000,
       );
@@ -197,9 +196,7 @@ export async function runAgentNode(
         }
       });
 
-      proc.on("close", (code: number | null) => {
-        clearTimeout(timeout);
-        idleWatch.dispose();
+      const onClosed = (code: number | null): void => {
         const usage = classifyHarnessLimit(harness, { exitCode: code, stdout, stderr });
         if (timedOut) {
           reject(new Error(`${harness.displayName} timed out after ${timeoutMinutes} minutes`));
@@ -222,6 +219,12 @@ export async function runAgentNode(
           }
           resolve(result);
         }
+      };
+      proc.on("close", (code: number | null) => {
+        clearTimeout(timeout);
+        idleWatch.dispose();
+        if (stopping) void stopping.then(() => onClosed(code));
+        else onClosed(code);
       });
 
       if (proc.stdin && inputMethod === "stdin") {

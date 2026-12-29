@@ -26,6 +26,8 @@ import { FakeAsanaDependencies } from "./fake-asana-dependencies";
 import type { FakeAsanaDependencyRequest } from "./fake-asana-dependencies";
 import { FakeAsanaFailures } from "./fake-asana-failures";
 import { htmlToPlainText, textToHtml } from "./fake-asana-html";
+import { attachmentRecords } from "./fake-asana-attachments";
+import type { FakeAsanaAttachment } from "./fake-asana-attachments";
 import { parseOptFields, projectTaskPayload } from "./fake-asana-fields";
 import { asRecord, json, readJson } from "./fake-asana-http";
 import { FakeAsanaWebhooks } from "./fake-asana-webhooks";
@@ -226,6 +228,9 @@ export class FakeAsanaTracker implements TrackerFixture {
 
   /** Every accepted `POST /sections/{gid}/addTask`, oldest first, by section name. */
   readonly sectionMoves: Array<{ key: string; section: string }> = [];
+
+  /** Attachments by task GID, seeded by a test. */
+  readonly attachments = new Map<string, FakeAsanaAttachment[]>();
 
   private readonly tasks = new Map<string, FakeAsanaTask>();
   private readonly dependencies = new FakeAsanaDependencies();
@@ -577,7 +582,8 @@ export class FakeAsanaTracker implements TrackerFixture {
       if (parent && !this.tasks.has(parent)) {
         return this.diagnostic(`Unknown fake Asana task: ${parent}`);
       }
-      return json({ data: [] });
+      const optFields = parseOptFields(url.searchParams.get("opt_fields"));
+      return json({ data: attachmentRecords(this.attachments.get(parent ?? "") ?? [], optFields) });
     }
     return undefined;
   }

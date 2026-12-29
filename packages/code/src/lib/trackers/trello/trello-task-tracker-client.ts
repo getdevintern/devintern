@@ -6,7 +6,12 @@
  */
 
 import { TrelloClient } from "@devintern/task-trackers";
-import type { TrelloAction, TrelloCardDetail, PullRequestLink } from "@devintern/task-trackers";
+import type {
+  PullRequestLink,
+  TrelloAction,
+  TrelloAttachment,
+  TrelloCardDetail,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -28,9 +33,7 @@ import {
   isAutomationFailureCommentText,
 } from "../shared/markdown-comment-formatter";
 import type { ClarityAssessmentLike } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
-import path from "path";
+import { saveAttachments } from "../shared/save-attachments";
 
 /**
  * Map a `Depends on:` token to a Trello card key: a card URL
@@ -46,8 +49,6 @@ export function toTrelloCardKey(token: string): string | null {
   if (/^[A-Za-z0-9]{8}$/.test(token) && /\d/.test(token)) return token;
   return null;
 }
-
-const PULL_REQUEST_URL_REGEX = /\/(?:pull|merge_requests|pull-requests)\/\d+\/?$/;
 
 export class TrelloTaskTrackerClient implements TaskTrackerClient {
   private trelloClient: TrelloClient;
@@ -203,6 +204,7 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
       linkedResources,
       relatedIssues,
       comments,
+      // Trello cards do not carry their attachments; see `listAttachments`.
       attachments: [],
     };
   }
@@ -211,32 +213,35 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
+  async listAttachments(taskKey: string): Promise<FormattedTaskDetails["attachments"]> {
+    return (await this.fetchUploads(taskKey)).map((attachment) => ({
+      id: attachment.id,
+      filename: attachment.name || attachment.fileName || attachment.id,
+      size: attachment.bytes,
+      mimeType: attachment.mimeType,
+      content: attachment.url,
+    }));
+  }
+
+  /** @returns Map of attachment URL to local file path. */
   async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+    const uploads = await this.fetchUploads(taskKey);
+    return saveAttachments(
+      uploads.map(({ id, url, name, fileName }) => ({
+        id,
+        link: url,
+        // A renamed attachment often loses its extension; `fileName` keeps it.
+        names: [fileName, name, id],
+        read: () => this.trelloClient.downloadAttachment(url),
+      })),
+      outputDir,
+    );
+  }
+
+  /** Files uploaded to a card, without attached links such as pull requests. */
+  private async fetchUploads(taskKey: string): Promise<TrelloAttachment[]> {
     const attachments = await this.trelloClient.getCardAttachments(taskKey);
-    const result = new Map<string, string>();
-
-    for (const attachment of attachments) {
-      // A linked pull request is a web page, not a file for the agent.
-      if (!attachment.url || PULL_REQUEST_URL_REGEX.test(attachment.url)) continue;
-      try {
-        const response = await fetch(attachment.url);
-        if (!response.ok) continue;
-        const buffer = await response.arrayBuffer();
-        const target = resolveAttachmentPath(
-          outputDir,
-          attachment.name,
-          path.basename(attachment.url),
-        );
-        if (!target) continue;
-        mkdirSync(outputDir, { recursive: true });
-        writeFileSync(target.filePath, Buffer.from(buffer));
-        result.set(target.filename, target.filePath);
-      } catch {
-        // Skip attachments that fail to download
-      }
-    }
-
-    return result;
+    return attachments.filter((attachment) => attachment.isUpload);
   }
 
   async downloadAttachmentsFromContent(

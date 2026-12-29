@@ -43,7 +43,7 @@ You can mix a tracker task with local files: `devintern PROJ-123 ./extra-context
 | `--auto-review-iterations <n>`      | `2`             | Maximum review-fix cycles for `--auto-review` (env: `AUTO_REVIEW_ITERATIONS`).                                                          |
 | `--no-git`                          | off             | Skip branch creation.                                                                                                                   |
 | `--no-auto-commit`                  | off             | Do not commit after the agent finishes.                                                                                                 |
-| `--hook-retries <n>`                | `10`            | Times the agent may repair a failing git hook before the commit is retried through the hooks (never `--no-verify`). `0` disables repair. |
+| `--hook-retries <n>`                | `10`            | Times the agent may repair a failing `pre-commit` or `pre-push` hook. Repairs are committed through the hooks (never `--no-verify`), and each turn gets the newest hook output. A `pre-push` repair stops early when a turn changes nothing. `0` disables repair. |
 | `--allow-no-changes`                | off             | Treat a run that changes nothing as a successful no-op. The summary is still commented on the ticket.                                   |
 | `--max-turns <n>`                   | `500`           | Maximum agent turns for very large tasks.                                                                                               |
 | `--skip-clarity-check`              | off             | Skip the feasibility assessment before implementation.                                                                                  |
@@ -65,6 +65,7 @@ The agent harness, model, and reasoning effort are set in your environment, not 
 | `devintern init`                         | Set up this repository: choose a worker (runs `worker init`) or manual runs (`--yes` for a template). |
 | `devintern doctor`                       | Check runtime, git, agent CLI, tracker credentials, sign-in, and license (worker checks in a worker repository). |
 | `devintern worker`                       | Run the workspace worker. See [Worker](./worker.md).                          |
+| `devintern worker report`                | List what was delivered in one repository, for a client or manager. See [Delivery Report](./delivery-report.md). |
 | `devintern dashboard`                    | Open run history without the worker. See [Dashboard](./dashboard.md).          |
 | `devintern address-review`               | Address review feedback on an existing pull request.                          |
 | `devintern resolve-conflicts`            | Merge a PR's base branch into it and resolve conflicts.                       |

@@ -23,6 +23,7 @@ import { writeStderr, writeStdout } from "../cli/stdio";
 import { loadWorkspaceAutomationActions } from "../automation/workspace-dashboard";
 import {
   DashboardData,
+  LOG_LEVELS,
   handleAgentPrs,
   handleAutomations,
   handleLogs,
@@ -357,7 +358,11 @@ const SPECS: Record<string, CommandSpec> = {
     flagParams: LOGS_FLAG_PARAMS,
     run: (data, values) => ({
       response: handleLogs(data, queryParams(values, LOGS_FLAG_PARAMS)),
-      render: renderLogs,
+      render: (body: Parameters<typeof renderLogs>[0]) =>
+        renderLogs(
+          body,
+          LOG_LEVELS.find((level) => level === values.level),
+        ),
     }),
   },
 };

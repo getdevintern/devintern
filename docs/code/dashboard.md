@@ -4,7 +4,7 @@ sidebarLabel: "Dashboard"
 description: "Use when checking what the worker is doing, reading agent transcripts, diagnosing failed runs, retrying work, or delegating an ad-hoc task from the local dashboard."
 section: "Automation"
 order: 4
-dateModified: 2026-12-26
+dateModified: 2026-12-28
 ---
 
 # Worker Dashboard
@@ -104,7 +104,7 @@ The banner also shows the work status: **Work saved on branch** (a retry continu
 
 ## Suggestions and follow-ups
 
-A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
+A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**, and the **Inbox** lists the open ones of all runs with the same actions. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
 
 ## Agent time and tokens
 
@@ -208,7 +208,7 @@ The response matches `devintern worker add --json`: `{ id, taskKey, repo, status
 - **Shipped**: how many agent PRs merged, and how many merged on their own once checks passed, plus teammates' PRs DevIntern auto-merged and automations it ran.
 - **Agent time**: total agent hours, split into time while you were offline and time during your working hours. Set your working hours in the dialog; the browser remembers them.
 
-The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names.
+The dialog opens on whichever card tells the stronger story. Untick **Breakdown** or **Agent time** to leave those details off. The card shows totals only, never repository, ticket, or team names. To show a client or manager the work itself, use the [delivery report](./delivery-report.md).
 
 | Button | What it does |
 | --- | --- |
@@ -273,6 +273,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 | `devintern worker logs`                   | Recent worker log entries (`--lines N`, default 500; `--level`)       |
 | `devintern worker plans`                  | [Orchestrator](./orchestrator.md) plans, newest first (up to 100), with progress and open questions (`--status draft\|active\|completed\|cancelled`) |
 | `devintern worker plans show <id>`        | One plan's goal, tasks with status, run and PR, dependencies, and open questions. The contract and timeline are shortened; `--json` has them in full |
+| `devintern worker report`                | What was delivered in one repository, as a [document for a client or manager](./delivery-report.md). Unlike the others, it asks the code host for pull request titles (`--offline` skips that), and its `--json` matches no dashboard route |
 
 With `--json`, a command prints exactly the body of the matching dashboard API route (for example `worker runs` matches `GET /api/runs`), so scripts that used `curl` can switch unchanged. `worker status --json` and `worker overview --json` also add `schema` (`devintern.worker-status`, `devintern.worker-overview`), `version` (1), and `result` (the worker's liveness, `worker.status`: for example `running` or `stopped`) in front of the body:
 

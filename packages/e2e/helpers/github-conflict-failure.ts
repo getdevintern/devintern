@@ -24,7 +24,7 @@ const CLOCK_PRELOAD = join(import.meta.dir, "shifted-clock-preload.cjs");
 const BASE_GREETING = 'export const greeting = "Hello, base!";\n';
 
 /** What the agent does with a conflict; see `helpers/fake-agent.ts`. */
-export type ConflictOutcome = "resolve" | "unresolved" | "fail";
+export type ConflictOutcome = "resolve" | "unresolved" | "staged-markers" | "fail";
 
 /** One ref update the bare remote accepted. */
 export interface AcceptedPush {

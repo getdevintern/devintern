@@ -4,7 +4,7 @@ sidebarLabel: "PR Follow-up"
 description: "Use when the worker should keep its pull requests moving: addressing review feedback, resolving merge conflicts, fixing CI, auto-merging safe PRs, and answering @mentions."
 section: "Automation"
 order: 2.2
-dateModified: 2026-12-25
+dateModified: 2026-12-29
 ---
 
 # PR Follow-up: Reviews, Conflicts, CI, and Auto-merge
@@ -54,7 +54,7 @@ If you run a worker on a public repository, upgrade to a release with this check
 
 ## Merge conflicts on the agent's PRs
 
-When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
+When one of the agent's PRs falls behind its base branch, the worker merges the base into the PR branch. If that conflicts, the agent resolves the conflicted files, checking for semantic breakage as well as conflict markers. The result is pushed as a normal merge commit and a comment on the PR reports what happened. If a resolved file still has conflict markers, nothing is pushed and the attempt counts as failed. If the merge changes a lockfile, dependencies are reinstalled before hooks and the push. Stacked PRs benefit most, since merging one PR often moves the next one's base.
 
 The worker waits until the PR head has been quiet for a short period before acting, and retries failed attempts with backoff. New commits on the PR start a fresh attempt. To resolve one PR on demand at any time:
 
@@ -266,6 +266,10 @@ Set `[workspace].ci_failure_fix = true` to have the agent repair failing CI on t
 The worker watches GitHub Actions workflow runs and commit statuses while each PR is open. Failed and timed-out runs trigger a repair; the worker waits for pending workflows first. Each failure gets up to `CI_FIX_MAX_ATTEMPTS` repair attempts (default 3), then the worker comments on the PR and waits for a human push or a green run. A worker crash or restart during a repair counts as one failed attempt, so a restart loop reaches that comment instead of retrying at every restart. A repair skipped because the PR head moved before it started (for example, a conflict resolution pushed a merge commit while the repair waited) does not count as an attempt; the worker checks the new head instead. For GitLab code hosts, the same setting watches pipelines and required jobs on the worker's MRs; `allow_failure`, manual, skipped, and canceled jobs are ignored.
 
 When the agent concludes that no code change is right, the worker does not ask it again about the same result. On GitHub Actions it re-runs the failed jobs instead, once per commit. If they pass, nothing more happens. If they fail again, the agent gets one more repair attempt within the same limit and is told that the re-run failed too. If that also changes nothing, or a re-run is not possible, the worker comments on the PR with the agent's explanation and waits for a new commit or a green run. Re-runs are not available for CI that only reports commit statuses, or for GitLab.
+
+When a GitHub Actions check fails on the base branch for the same reason, the worker does not repair it in each PR: it waits without using an attempt, then merges the fixed base into the PR to get a new CI result. If the base is still failing after 6 hours, it comments on the PR and leaves it to you.
+
+If the base branch is still running that check, the repair waits for its result for up to 15 minutes. The worker repairs the PR as usual when the base passes, when the PR has a failure of its own, or when it cannot read or compare the two results. With `conflict_resolution = "disabled"` it does not merge the base, so it repairs the PR once the base passes. GitLab MRs are always repaired without this check.
 
 A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. **Actions: Write** is optional and only used to re-run failed jobs; without it, the worker hands such PRs to you right away. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 

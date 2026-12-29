@@ -643,6 +643,75 @@ describe("conformance review", () => {
   });
 });
 
+describe("a review requested again while a batch is running", () => {
+  /** Put a finished task back on the queue and finish it again with the same PR. */
+  function finishAgain(taskKey: string, prUrl: string): void {
+    const queue = new InjectedTaskStore(workspaceDbPath(dir));
+    try {
+      expect(queue.requeueSettled(taskKey)).toBeTruthy();
+    } finally {
+      queue.close();
+    }
+    expect(finishNext(prUrl)).toBe(taskKey);
+  }
+
+  /** A supervisor whose first review stays open until `release`. */
+  function gatedSupervisor() {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const fixture = makeSupervisor(async (spec, index) => {
+      if (index === 0) {
+        started.resolve();
+        await gate.promise;
+      }
+      says(spec, CONFORMS);
+    });
+    return { ...fixture, started: started.promise, release: () => gate.resolve() };
+  }
+
+  const reviewedPrs = (planId: string) =>
+    readPlanView(dir, planId, 500)!
+      .events.filter((e) => e.kind === "conformance_verdict")
+      .map((e) => e.detail.prUrl)
+      .sort();
+
+  test("the running review does not cover it: the PR is reviewed again", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, started, release } = gatedSupervisor();
+    const apiKey = finishNext(API_PR);
+    await supervisor.tick();
+    await started;
+
+    finishAgain(apiKey, API_PR);
+    await supervisor.tick();
+    release();
+    await supervisor.idle();
+    await pass(supervisor);
+
+    expect(reviewedPrs(planId)).toEqual([API_PR, API_PR]);
+  });
+
+  test("a review not started yet covers it: no extra review is added", async () => {
+    const { planId } = enqueueDefaultPlan();
+    const { supervisor, diffs, started, release } = gatedSupervisor();
+    const finished = [
+      { prUrl: API_PR, taskKey: finishNext(API_PR) },
+      { prUrl: WEB_PR, taskKey: finishNext(WEB_PR) },
+    ];
+    await supervisor.tick();
+    await started;
+
+    const waiting = finished.find((task) => task.prUrl !== diffs[0])!;
+    finishAgain(waiting.taskKey, waiting.prUrl);
+    await supervisor.tick();
+    release();
+    await supervisor.idle();
+    await pass(supervisor);
+
+    expect(reviewedPrs(planId)).toEqual([API_PR, WEB_PR]);
+  });
+});
+
 const VERIFICATION = [
   "## Verification",
   "- `bun run typecheck && bun run lint`: passed",

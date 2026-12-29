@@ -226,8 +226,8 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Status: `default`
 - Evidence: `tests/local/webhook-ip-validation.test.ts` (`bun run --filter @devintern/e2e test`)
 - Missing: Whether the ranges are current: they are hard-coded in the product (IPv4 only), GitHub can change its published list, and an offline test cannot notice. Only 140.82.112.0/20 is exercised. Also `X-Real-IP`, a real reverse proxy, and GitLab deliveries.
-- Observed (unconfirmed intent): a request with neither `X-Forwarded-For` nor `X-Real-IP` has the address `unknown` and skips the check, although the docs say requests outside the ranges are rejected. The first `X-Forwarded-For` entry is trusted, so behind a proxy that appends to the header a sender can claim an address inside a range. The signature is still required in both cases. The tests do not pin this.
-- Last reviewed: 2026-12-26
+- Observed: a request with neither `X-Forwarded-For` nor `X-Real-IP` is checked by its socket address, so one from a local proxy that sets no header is refused, and the log says which headers the proxy must set. The first `X-Forwarded-For` entry is trusted on purpose, so behind a proxy that appends to the header a sender can claim an address inside a range; the docs require a proxy that overwrites it. The signature is still required. The tests do not pin the appended-header case.
+- Last reviewed: 2026-12-27
 
 ### `e2e-webhook-github-review-payload-skips`: comment reviews without a mention, dismissed reviews, and reviews on closed or merged PRs start nothing
 
@@ -250,9 +250,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: External dependency: source control / webhook delivery
 - Status: `default`
 - Evidence: `tests/local/webhook-review-hooks.test.ts` (`cd packages/e2e && bun test tests/local/webhook-review-hooks.test.ts`)
-- Missing: Live behavior is unproven (local bare repository, stub agent). A repair turn that commits or pushes itself; a hook that keeps rejecting only the real push; a branch the agent rewrote; hooks combined with auto-review; GitLab reviews; server-side hooks.
-- Observed (unconfirmed intent): when the repair turn leaves its fix uncommitted, the run adds it with `git commit --amend --no-verify`, so a `pre-commit` hook does not see the repair, while `docs/code/usage.md` says of `--hook-retries` "never `--no-verify`". The pushes themselves always run the `pre-push` hook. A repair turn that does not fix the hook ends the run at once, with the rest of `HOOK_RETRIES` unused. A run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told. The tests do not pin the amend.
-- Last reviewed: 2026-12-27
+- Missing: Live behavior is unproven (local bare repository, stub agent). A repair turn that commits or pushes itself; a repair that `pre-commit` rejects (unit-tested only); a hook that keeps rejecting only the real push; a branch the agent rewrote; hooks combined with auto-review; GitLab reviews; server-side hooks.
+- Observed (unconfirmed intent): a run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told.
+- Last reviewed: 2026-12-28
 
 ## Backlog
 
@@ -687,8 +687,8 @@ cd packages/e2e && bun test tests/local/webhook-provider-network-block.test.ts
 
 ### GitHub IP validation
 
-`tests/local/webhook-ip-validation.test.ts` sends signed deliveries with an
-`X-Forwarded-For` header. It needs only the built CLI:
+`tests/local/webhook-ip-validation.test.ts` sends signed deliveries with and
+without an `X-Forwarded-For` header. It needs only the built CLI:
 
 ```sh
 bun run --filter @getdevintern/code build
@@ -698,9 +698,11 @@ cd packages/e2e && bun test tests/local/webhook-ip-validation.test.ts
 - Setting on: a review and a comment from a documentation address, and from the
   first address after a listed range, get 403. The comment from inside the range
   with a wrong signature gets 401. None of them adds a queue row or a GitHub
-  request. The same comment, signed, from inside the range is then accepted and
+  request. The comment without a client address header gets 403 for the loopback
+  socket address, and the log says what the proxy must set.
+  The same comment, signed, from inside the range is then accepted and
   settles, which also shows no refused review was waiting in the queue.
-- Setting off: the outside address is accepted.
+- Setting off: the outside address, and a request without the header, are accepted.
 
 The accepted deliveries are comments that do not mention the bot, so they settle
 without an agent run.
@@ -736,9 +738,10 @@ review runs" above for the setup and commands) also installs a `pre-push` hook:
 
 - Repair: the hook rejects the agent's edit in the local validation, or only in
   the real `git push`. The repair turn's prompt holds the hook's output, the hook
-  passes on the repaired commit, and one commit reaches the PR branch without a
-  `--no-verify` push. The comment gets its reaction.
-- Giving up: the repair turn changes nothing, or the hook fails again after each
-  repair until `HOOK_RETRIES` is used up. The PR branch does not move, the only
+  passes on the repaired commit, and one commit reaches the PR branch. No Git
+  command uses `--no-verify`, including the one that commits the repair. The
+  comment gets its reaction.
+- Giving up: a repair turn changes nothing (repair stops after it), or each turn
+  changes something and the hook still fails until `HOOK_RETRIES` is used up. The PR branch does not move, the only
   pushes are dry runs, nothing is written to GitHub, and the run is recorded
   `failed`.
