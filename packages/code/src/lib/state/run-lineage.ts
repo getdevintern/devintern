@@ -239,6 +239,22 @@ interface InjectedParentRow extends InjectedRow {
   parent_run_id: number | null;
 }
 
+/**
+ * Whether an `injected_task` outputs record counts as a task `runId` delegated.
+ * The agent can write this record: only ad-hoc keys count, and never one the
+ * queue says another run (or no run) delegated.
+ *
+ * @param queued - Queue row with the record's task key, when it still exists
+ */
+export function isDelegatedTaskRecord(
+  record: { id: number; taskKey: string },
+  runId: number,
+  queued: { id: number; parentRunId: number | null } | undefined,
+): boolean {
+  if (!record.taskKey.startsWith(AD_HOC_KEY_PREFIX)) return false;
+  return !queued || (queued.parentRunId === runId && queued.id === record.id);
+}
+
 function latestRunFor(db: Database, taskKey: string): Partial<SpawnedDelegatedTask> {
   const row = attempt(
     null,
@@ -285,9 +301,6 @@ function spawnedTasks(dbs: LineageDatabases, runId: number): SpawnedDelegatedTas
   for (const output of attempt([], () => listRunOutputs(dbs.runs, runId))) {
     const record = output.record;
     if (record.kind !== "injected_task" || byKey.has(record.taskKey)) continue;
-    // Agent-writable record: only ad-hoc keys, and never one the queue says
-    // another run (or no run) delegated.
-    if (!record.taskKey.startsWith(AD_HOC_KEY_PREFIX)) continue;
     if (byKey.size >= MAX_SPAWNED_PER_KIND) break;
     const row = queueRead<InjectedParentRow | null>(
       dbs,
@@ -299,7 +312,8 @@ function spawnedTasks(dbs: LineageDatabases, runId: number): SpawnedDelegatedTas
           )
           .get(record.taskKey) as InjectedParentRow | null,
     );
-    if (row && (row.parent_run_id !== runId || row.id !== record.id)) continue;
+    const queued = row ? { id: row.id, parentRunId: row.parent_run_id } : undefined;
+    if (!isDelegatedTaskRecord(record, runId, queued)) continue;
     byKey.set(record.taskKey, {
       kind: "delegated_task",
       id: row?.id ?? record.id,
@@ -372,8 +386,40 @@ export function computeRunLineage(dbs: LineageDatabases, run: RunRecord): RunLin
 }
 
 /**
- * Read a run's lineage over read-only connections (dashboard GET path: never
- * creates a file or schema). Missing databases read as no lineage.
+ * Run `read` over read-only connections (dashboard GET path: never creates a
+ * file or schema). A missing history database or a failed read gives `none`.
+ *
+ * @param historyDbPath - DB holding `runs` and `run_outputs`
+ * @param queueDbPath - Workspace queue DB holding `injected_tasks`
+ */
+export function withLineageDatabases<T>(
+  historyDbPath: string,
+  queueDbPath: string,
+  none: T,
+  read: (dbs: LineageDatabases) => T,
+): T {
+  if (!existsSync(historyDbPath)) return none;
+  let runs: Database | undefined;
+  let queue: Database | undefined;
+  try {
+    runs = new Database(historyDbPath, { readonly: true });
+    configureSqliteConnection(runs, { readonly: true });
+    const shared = resolve(queueDbPath) === resolve(historyDbPath);
+    if (!shared && existsSync(queueDbPath)) {
+      queue = new Database(queueDbPath, { readonly: true });
+      configureSqliteConnection(queue, { readonly: true });
+    }
+    return read({ runs, queue: shared ? runs : (queue ?? null) });
+  } catch {
+    return none;
+  } finally {
+    queue?.close();
+    runs?.close();
+  }
+}
+
+/**
+ * Read a run's lineage; missing databases read as no lineage.
  *
  * @param historyDbPath - DB holding `runs` and `run_outputs`
  * @param queueDbPath - Workspace queue DB holding `injected_tasks`
@@ -384,25 +430,7 @@ export function readRunLineage(
   queueDbPath: string,
   run: RunRecord,
 ): RunLineage {
-  const empty: RunLineage = { parent: null, spawned: [] };
-  if (!existsSync(historyDbPath)) return empty;
-  let runs: Database | undefined;
-  let queue: Database | undefined;
-  try {
-    runs = new Database(historyDbPath, { readonly: true });
-    configureSqliteConnection(runs, { readonly: true });
-    if (resolve(queueDbPath) !== resolve(historyDbPath) && existsSync(queueDbPath)) {
-      queue = new Database(queueDbPath, { readonly: true });
-      configureSqliteConnection(queue, { readonly: true });
-    }
-    return computeRunLineage(
-      { runs, queue: resolve(queueDbPath) === resolve(historyDbPath) ? runs : (queue ?? null) },
-      run,
-    );
-  } catch {
-    return empty;
-  } finally {
-    queue?.close();
-    runs?.close();
-  }
+  return withLineageDatabases(historyDbPath, queueDbPath, { parent: null, spawned: [] }, (dbs) =>
+    computeRunLineage(dbs, run),
+  );
 }

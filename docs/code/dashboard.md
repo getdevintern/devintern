@@ -102,6 +102,10 @@ A run that failed, escalated, or was abandoned has an outcome class. The runs li
 
 The banner also shows the work status: **Work saved on branch** (a retry continues from it), **Work kept in worktree** with its path on the worker machine, or **Work discarded** when the changes could not be saved. Runs from before this feature have no class, except escalated auto-merge runs, which show as **Waiting on review**.
 
+## What a run delivered
+
+In **Runs**, and under **Recent runs** of an automation, a succeeded run without a pull request says what it delivered, for example "Started 2 tasks, 1 suggestion" or "Filed 3 tickets". If it delivered nothing, the row shows the reason the agent gave, for example "Nothing to change: Main is green in CI", or a dash when there is none. A run that met only part of its goal starts with "Partly done". Open the run for the tasks, tickets, and suggestions themselves.
+
 ## Suggestions and follow-ups
 
 A run of an [automation](./automations.md#suggestions-from-automation-runs) can list follow-up suggestions. The run page shows them as cards you can **Delegate**, **Discuss** with the assistant, or **Dismiss**, and the **Inbox** lists the open ones of all runs with the same actions. **Overview** shows how many are open and the first three, tasks first; choose one to open its run, or **Open inbox** / **View all** for the whole list. Tasks created from the run, whether from a card, an assistant proposal, or by the agent itself, are listed under **Follow-ups** with their status and PR link, and each of those runs shows "Sourced from run #N". Delegating and dismissing need `act` access.
@@ -257,7 +261,7 @@ Every read-only dashboard view is also a `devintern worker` subcommand. These co
 
 | Command                                   | Shows                                                                 |
 | ----------------------------------------- | --------------------------------------------------------------------- |
-| `devintern worker runs`                   | Recorded runs, newest first. Filter with `--automation`, `--origin`, `--status`, `--task-key`, `--search`, `--limit`, `--offset`. |
+| `devintern worker runs`                   | Recorded runs, newest first. Filter with `--automation`, `--origin`, `--status`, `--task-key`, `--search`, `--limit`, `--offset`. With `--json`, a run that started tasks, filed tickets, or left suggestions has their counts in `delivered`. |
 | `devintern worker runs show <id>`         | One run with its stages, [agent time and tokens](#agent-time-and-tokens), retry status, harness logs, and artifacts |
 | `devintern worker runs logs <id> [name]`  | A run's agent transcripts, or the redacted tail of one                |
 | `devintern worker runs artifacts <id> [artifact-id]` | A run's artifacts, or one artifact's content               |
