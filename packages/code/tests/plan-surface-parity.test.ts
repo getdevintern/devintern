@@ -137,12 +137,20 @@ describe("plan operations on MCP and the CLI", () => {
 
     const mcpPlanId = String(viaMcp.body.planId);
     const cliPlanId = String(viaCli.body.planId);
-    // One plan read through both surfaces: identical, ids and timestamps included.
+    // One plan read through both surfaces: identical, ids and timestamps included,
+    // but for the draft's briefs, which `get_plan` leaves out and says so.
     for (const planId of [mcpPlanId, cliPlanId]) {
       const got = await mcp("get_plan", { planId });
       const shown = cliShow(planId);
       expect([got.failed, shown.failed]).toEqual([false, false]);
-      expect(shown.body).toEqual(got.body);
+      const { shortened, ...document } = got.body;
+      expect(shortened).toContain("`brief`");
+      const expected = structuredClone(shown.body);
+      for (const task of expected.tasks) {
+        expect(task.brief).toBeString();
+        delete task.brief;
+      }
+      expect(document).toEqual(expected);
     }
     const listed = await mcp("list_plans", {});
     const cliListed = cliRead([]);

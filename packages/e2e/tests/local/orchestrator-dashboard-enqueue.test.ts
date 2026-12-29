@@ -12,7 +12,15 @@ import { existsSync } from "node:fs";
 import { DashboardFixture, dashboardWriteHeaders } from "../../helpers/dashboard";
 import type { DashboardWriteResult } from "../../helpers/dashboard";
 import { toolText } from "../../helpers/mcp-client";
-import { chainPlan, getPlan, proposePlan, waitForPlan, withPlanFixture } from "../../helpers/plans";
+import {
+  chainPlan,
+  getPlan,
+  getPlanTask,
+  planBrief,
+  proposePlan,
+  waitForPlan,
+  withPlanFixture,
+} from "../../helpers/plans";
 import type { EnqueuedPlan } from "../../helpers/plans";
 import { cliPath } from "../../helpers/worker";
 import { cliQueue, cliRun, waitForSettledRun } from "../../helpers/worker-cli-state";
@@ -31,6 +39,13 @@ async function post<T = Record<string, unknown>>(
     headers: dashboardWriteHeaders(baseUrl),
   });
   return { status: response.status, body: (await response.json()) as T };
+}
+
+/** Each task's `brief` in `GET /api/plans/:id`, by localId. */
+async function shownBriefs(baseUrl: string, planId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`${baseUrl}/api/plans/${planId}`);
+  const plan = (await response.json()) as { tasks: Array<{ localId: string; brief?: string }> };
+  return Object.fromEntries(plan.tasks.map((task) => [task.localId, task.brief]));
 }
 
 cliTest(
@@ -58,6 +73,16 @@ cliTest(
           expect((await getPlan(client, planId)).status).toBe("draft");
           expect((await cliQueue(worker)).items).toEqual([]);
 
+          // The page shows the briefs to approve; `get_plan` only gives one at a time.
+          const drafted = { a: planBrief("first"), b: planBrief("second") };
+          expect(await shownBriefs(baseUrl, planId)).toEqual(drafted);
+          for (const task of (await getPlan(client, planId)).tasks) {
+            expect(task).not.toHaveProperty("brief");
+          }
+          expect((await getPlanTask(client, planId, "a")).tasks).toMatchObject([
+            { localId: "a", brief: drafted.a },
+          ]);
+
           const first = await post<EnqueuedPlan>(baseUrl, `${planId}/enqueue`);
           expect(first).toMatchObject({
             status: 200,
@@ -68,6 +93,8 @@ cliTest(
             { localId: "b", dependsOn: ["a"] },
           ]);
           const [a, b] = first.body.tasks.map((task) => task.taskKey) as [string, string];
+
+          expect(await shownBriefs(baseUrl, planId)).toEqual({ a: undefined, b: undefined });
 
           const second = await post<EnqueuedPlan>(baseUrl, `${planId}/enqueue`);
           expect(second).toEqual({ status: 200, body: { ...first.body, alreadyEnqueued: true } });
