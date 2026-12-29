@@ -47,7 +47,7 @@ devintern --query 'section:"To Do" completed:false' --create-pr
 devintern --query 'project:1200000000000000 assignee:Ada login bug' --create-pr
 ```
 
-Filters: `project:<gid>` (defaults to `ASANA_DEFAULT_PROJECT_GID`), `section:"<name>"`, `assignee:<name>`, `completed:true|false`. Queries read the first 100 tasks of the project (this works on free plans), so narrow large projects by section.
+Filters: `project:<gid>` (defaults to `ASANA_DEFAULT_PROJECT_GID`), `section:"<name>"`, `assignee:<name>` (matches part of a name) or `assignee:me` (tasks assigned to the owner of `ASANA_API_TOKEN`), `completed:true|false`. Queries read the first 100 tasks of the project (this works on free plans), so narrow large projects by section.
 
 Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and section moves. For estimation, see [Story Points Estimation](./story-points-estimation.md).
 
