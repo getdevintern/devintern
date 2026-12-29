@@ -246,8 +246,12 @@ export interface HostReport {
 export interface ReadinessBlocker {
   text: string;
   action: boolean;
-  /** The step is connecting Linear, not signing in. */
+  /** The DevIntern sign-in the license check asks for (a LICENSE_KEY replaces it). */
+  signIn?: boolean;
+  /** The step is connecting Linear, Jira, or GitHub, not signing in. */
   linear?: boolean;
+  /** Connecting goes through the relay, which refuses it without a DevIntern session. */
+  needsSession?: boolean;
   /** The step is signing the agent CLI in. */
   agent?: boolean;
 }

@@ -13,12 +13,10 @@
  * `devintern init`); everything effectful is injectable for tests.
  */
 
-import { publicReposOnlyMessage } from "../worker/repo-access";
 import { randomBytes } from "crypto";
 
 import { findProjectRoot } from "@devintern/utils";
 
-import { WORKER_PILOT_OFFER } from "../account/worker-pilot";
 import {
   abandonReasonFor,
   isPromptAbort,
@@ -27,7 +25,6 @@ import {
   promptAbortReason,
 } from "../cli/prompt-abort";
 import { resolveWizardPrompts } from "../cli/prompt-session";
-import { GITHUB_APP_INSTALL_URL } from "../code-host/github/app-setup";
 import {
   trackSetupAbandoned,
   trackWorkerInitCompleted,
@@ -35,11 +32,11 @@ import {
 } from "../observability/analytics";
 import { waitingTasksHint } from "../observability/readiness-json";
 import { beginSetupFunnel, endSetupFunnel } from "../observability/setup-funnel";
-import { SERVICE_RESTART_COMMAND, dashboardUrlFor } from "../worker/service-report";
-import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
-import { offerFirstTask, sampleTaskAddCommand } from "./worker-init-first-task";
-import { workspaceHasGitHubAccess } from "./worker-init-activation";
+import { workspaceConfigPath } from "../workspace/paths";
+import { logWorkerNextSteps } from "./worker-init-closing";
+import { offerFirstTask } from "./worker-init-first-task";
 import { REAL_TRACKER_HINT } from "./worker-init-try";
+import { onlyPersonSteps } from "./worker-init-readiness-blockers";
 import { emptyOutcome } from "./worker-init-run";
 import type { PromptRun, WorkerInitDeps, WorkerInitResult } from "./worker-init-run";
 import { offerSuggestions } from "./worker-init-suggestions";
@@ -105,100 +102,6 @@ export function upsertEnvVars(content: string, vars: Record<string, string>): st
 /** Generate a webhook signing secret (hex, 32 bytes). */
 export function generateWebhookSecret(): string {
   return randomBytes(32).toString("hex");
-}
-
-/** Closing guidance when the central GitHub App events were skipped. */
-function logGitHubAppClosing(ctx: PromptRun): void {
-  const { relayConnected, githubApp } = ctx.outcome;
-  if (githubApp !== "skipped") return;
-  if (relayConnected) {
-    ctx.log("\n⚠️  Central GitHub App events are not enabled:");
-    ctx.log("   @mentions on PRs this worker did not create will not fire.");
-    if (ctx.githubAppPrivateCheckout) {
-      ctx.log(`   ${publicReposOnlyMessage(ctx.githubAppPrivateCheckout)}`);
-    } else if (ctx.githubAppMissing && ctx.githubAppMissing.length > 0) {
-      ctx.log(`   The App installation did not grant: ${ctx.githubAppMissing.join(", ")}.`);
-      ctx.log(
-        "   Add them to the App installation, then run `devintern worker connect github` again.",
-      );
-    } else if (ctx.githubAppUrl && ctx.githubAppWait === "skipped") {
-      ctx.log(
-        `   Approve the App at ${ctx.githubAppUrl}, then run \`devintern worker connect github --status\`.`,
-      );
-    } else {
-      ctx.log(
-        `   Run \`devintern worker connect github\` to print the App install address and wait for it, ` +
-          `or install ${GITHUB_APP_INSTALL_URL} on your repositories.`,
-      );
-    }
-    return;
-  }
-  ctx.log("\nℹ️  Running without relay or a custom GitHub App:");
-  if (workspaceHasGitHubAccess(ctx.workspaceDir)) {
-    ctx.log("   GitHub access still handles task PRs and review polling on the worker's own PRs.");
-  } else {
-    ctx.log(
-      "   No GitHub access is configured yet: branches push, but pull requests cannot be opened.",
-    );
-    ctx.log(
-      `   Add it with \`devintern worker connect github\`, or set GITHUB_TOKEN in ${workspaceEnvPath(ctx.workspaceDir)}.`,
-    );
-  }
-  ctx.log("   See the advanced GitHub integration guide if this installation must stay offline.");
-}
-
-/** Print the closing summary and the GitHub App / relay guidance. */
-function logWorkerNextSteps(ctx: PromptRun): void {
-  const { blockers, service, queryMatches } = ctx.outcome;
-  const { serviceRunning } = service;
-  const serviceInstalled = service.serviceInstalled === true;
-  if (blockers.length === 0 && serviceInstalled && !serviceRunning) {
-    ctx.log(
-      "\n⚠️  Worker setup saved, but the service has not confirmed a running worker (see above).",
-    );
-    ctx.log("   Check it with `devintern worker service status`; after a fix:");
-    ctx.log(`   ${SERVICE_RESTART_COMMAND}`);
-  } else if (blockers.length > 0) {
-    // Same wording as `worker doctor` and `worker init --non-interactive`:
-    // a missing sign-in is one step left, not a broken setup.
-    ctx.log(
-      blockers.every((blocker) => blocker.action)
-        ? blockers.some((blocker) => blocker.linear || blocker.agent)
-          ? "\n👉 Worker setup saved. Left for you before the worker can start:"
-          : `\n👉 Worker setup saved. One step left: sign in to begin your ${WORKER_PILOT_OFFER}.`
-        : "\n⚠️  Worker setup saved, but the worker is not ready yet. Next steps:",
-    );
-    blockers.forEach((blocker, index) => ctx.log(`   ${index + 1}. ${blocker.text}`));
-    ctx.log(
-      `   ${blockers.length + 1}. Check again with \`devintern worker doctor\`, then ` +
-        (serviceRunning || serviceInstalled
-          ? `restart the service: ${SERVICE_RESTART_COMMAND}`
-          : service.serviceInstall === "unavailable"
-            ? "run the worker in a terminal with `devintern worker` (inside tmux or screen to keep it running)."
-            : "install the background service with `devintern worker service install` (or run `devintern worker` in a terminal)."),
-    );
-  } else {
-    ctx.log("\n🎉 Worker setup complete — the worker is ready.");
-    ctx.log("\n📝 Next steps:");
-    if (serviceRunning) {
-      ctx.log("   1. The worker is already running as your user service.");
-    } else {
-      ctx.log("   1. Run `devintern worker`.");
-    }
-    ctx.log(
-      `   2. Open ${dashboardUrlFor(ctx.workspaceDir) ?? "the dashboard"} to see worker status and runs.`,
-    );
-    ctx.log("   3. Tasks matching your query use managed clones — your checkout is left alone.");
-    const waiting = waitingTasksHint(queryMatches, { running: serviceRunning });
-    if (waiting) {
-      ctx.log(`   4. ${waiting}`);
-    } else if (!serviceRunning) {
-      ctx.log(
-        `   4. Once it runs, try a sample task: ${sampleTaskAddCommand(ctx.workspaceDir, ctx.repoName)}`,
-      );
-    }
-  }
-  logGitHubAppClosing(ctx);
 }
 
 /**
@@ -275,8 +178,7 @@ export async function runWorkerInit(deps: WorkerInitDeps = {}): Promise<WorkerIn
     return {
       ok: true,
       ready: outcome.blockers.length === 0,
-      signInOnly:
-        outcome.blockers.length > 0 && outcome.blockers.every((blocker) => blocker.action),
+      signInOnly: onlyPersonSteps(outcome.blockers),
     };
   } catch (error) {
     const abandoned = abandonReasonFor(error);
