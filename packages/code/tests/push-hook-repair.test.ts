@@ -242,6 +242,43 @@ describe("a repair committed by a turn that then failed", () => {
     expect(git(work, "status --porcelain")).toBe("?? left.txt");
   });
 
+  describe("that only reset the branch to the parent commit", () => {
+    // The hook rejects the second commit, so it passes once that commit is gone.
+    beforeEach(() => {
+      git(work, "push -q origin HEAD");
+      writeFileSync(join(work, "feature.txt"), "feature\n");
+      git(work, "add feature.txt");
+      git(work, "commit -m feature");
+      hook(
+        "pre-push",
+        `git cat-file -e HEAD:feature.txt 2>/dev/null || exit 0; ${requires("ok.txt")}`,
+      );
+    });
+    const published = () =>
+      git(remote, `ls-tree --name-only ${branch}`).split("\n").filter(Boolean);
+
+    test("is not accepted on the last turn", async () => {
+      agent("git reset -q --hard HEAD~1; exit 1");
+
+      expect(await pushReviewedChanges(context(1), 1, false)).toBe(false);
+      expect(agentRuns()).toBe(1);
+      expect(output()).not.toContain("committed its work before it failed");
+      expect(published()).toEqual(["code.txt"]);
+    });
+
+    test("is followed by a turn that can restore the commit", async () => {
+      agent(
+        "git reset -q --hard HEAD~1; exit 1",
+        `git reset -q --hard ORIG_HEAD; ${commit("ok.txt")}`,
+      );
+
+      expect(await pushReviewedChanges(context(3), 1, false)).toBe(true);
+      expect(agentRuns()).toBe(2);
+      expect(prompt(2)).toContain("ok.txt is missing");
+      expect(published()).toEqual(["code.txt", "feature.txt", "ok.txt"]);
+    });
+  });
+
   test("does not count when its push bypassed the hook", async () => {
     hook("pre-push", "echo never; exit 1");
     agent(`${commit("fix.txt")}; git push -q --no-verify origin HEAD; exit 1`);

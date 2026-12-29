@@ -143,12 +143,16 @@ async function readHead(cwd: string): Promise<string | undefined> {
 
 /**
  * Whether a turn that began at `headBefore` left all of its work in a commit:
- * HEAD changed and nothing is uncommitted. `false` when git cannot tell.
+ * HEAD has a commit `headBefore` did not, and nothing is uncommitted. A turn
+ * that stopped after a reset to an earlier commit has removed work, and the hook
+ * may pass only because of that. `false` when git cannot tell.
  */
 async function turnCommittedItsWork(headBefore: string | undefined, cwd: string): Promise<boolean> {
   if (headBefore === undefined) return false;
-  const head = await readHead(cwd);
-  return head !== undefined && head !== headBefore && (await isCommitAlreadyComplete(cwd));
+  const added = await Utils.executeGitCommand(["rev-list", "--count", `${headBefore}..HEAD`], {
+    cwd,
+  });
+  return added.success && Number(added.output.trim()) > 0 && (await isCommitAlreadyComplete(cwd));
 }
 
 type PushHold = "confidential" | "trial";
