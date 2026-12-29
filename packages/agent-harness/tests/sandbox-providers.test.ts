@@ -15,7 +15,8 @@ import {
 } from "fs";
 import { homedir, tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
-import { bunSandboxOverlay, isPathWithin, sandboxBunEnv } from "../src/sandbox/bun-env.js";
+import { bunSandboxOverlay, sandboxBunEnv } from "../src/sandbox/bun-env.js";
+import { isPathWithin } from "../src/sandbox/workspace-cache.js";
 import { DockerSandboxProvider } from "../src/sandbox/providers/docker.js";
 import type { SandboxPolicy } from "../src/sandbox/types.js";
 
