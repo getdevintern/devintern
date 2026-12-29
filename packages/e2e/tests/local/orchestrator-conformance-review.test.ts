@@ -206,7 +206,7 @@ reviewTest(
       { conformance: { ...GAPS, prUrl }, decisions: [{ kind: "accepted", reason: ACCEPT_REASON }] },
     ]);
     const report = plan.report!.markdown;
-    expect(report).toContain(`- Conformance: gaps\n  - ${UNMET}\n`);
+    expect(report).toContain(`- Conformance: gaps (accepted)\n  - ${UNMET}\n`);
     expect(report).toContain(`accept verdict a: ${ACCEPT_REASON}`);
     expect(report).not.toContain("unresolved conformance findings");
   },
