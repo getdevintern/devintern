@@ -572,12 +572,27 @@ function project(baseUrl: string): Record<string, unknown> {
   };
 }
 
+/** Who wrote a note: the fake forge's member lookup is keyed on `id`. */
+export interface NoteAuthor {
+  id: number;
+  username: string;
+  name: string;
+}
+
+/** The author of the forge's `review` discussion. */
+export const REVIEWER: NoteAuthor = { id: 42, username: "e2e-reviewer", name: "E2E Reviewer" };
+
 /** `Note Hook` for a comment on an MR, shaped like GitLab's payload. */
-export function noteHook(baseUrl: string, iid: number, note: string): Record<string, unknown> {
+export function noteHook(
+  baseUrl: string,
+  iid: number,
+  note: string,
+  author: NoteAuthor = REVIEWER,
+): Record<string, unknown> {
   return {
     object_kind: "note",
     event_type: "note",
-    user: { id: 42, username: "e2e-reviewer", name: "E2E Reviewer" },
+    user: author,
     project_id: PROJECT_ID,
     project: project(baseUrl),
     object_attributes: {
