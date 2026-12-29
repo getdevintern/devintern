@@ -1,5 +1,6 @@
 /** The Markdown of `devintern worker report`. */
 
+import type { WorkKind } from "../state/agent-pr-work";
 import type { ReportPeriod } from "./report-period";
 import type { ReportRow, WorkerReport } from "./report-document";
 
@@ -68,11 +69,34 @@ function changeWords(report: WorkerReport): { noun: string; sign: string } {
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-function summary({ counts }: WorkerReport, noun: string): string {
-  const tickets = counts.tickets ? `, for ${count(counts.tickets, "ticket")}` : "";
-  const sentences = [
-    counts.merged > 0 ? `${count(counts.merged, noun)} merged${tickets}.` : `No ${noun}s merged.`,
+/** Whether all merged work was requested, so that the report need not say why it was done. */
+function isAllRequested({ counts }: WorkerReport): boolean {
+  return counts.mergedByKind.requested === counts.merged;
+}
+
+/** What merged; the first sentence names what is counted. */
+function mergedSentences(report: WorkerReport, noun: string): string[] {
+  const { merged, mergedByKind, tickets: ticketCount } = report.counts;
+  const tickets = ticketCount ? `, for ${count(ticketCount, "ticket")}` : "";
+  if (merged === 0) return [`No ${noun}s merged.`];
+  if (isAllRequested(report)) return [`${count(merged, noun)} merged${tickets}.`];
+  const { requested, error_fix: fixes, maintenance } = mergedByKind;
+  const parts: [number, string][] = [
+    [requested, `merged for requested work${tickets}`],
+    [
+      fixes,
+      fixes === 1 ? "fixed an error found by monitoring" : "fixed errors found by monitoring",
+    ],
+    [maintenance, `${maintenance === 1 ? "was" : "were"} scheduled maintenance`],
   ];
+  return parts
+    .filter(([amount]) => amount > 0)
+    .map(([amount, what], index) => `${index === 0 ? count(amount, noun) : amount} ${what}.`);
+}
+
+function summary(report: WorkerReport, noun: string): string {
+  const { counts } = report;
+  const sentences = mergedSentences(report, noun);
   if (counts.waiting) {
     sentences.push(`${counts.waiting} ${counts.waiting === 1 ? "is" : "are"} waiting for review.`);
   }
@@ -89,6 +113,7 @@ function section(
   heading: string,
   dateHeading: string,
   rows: readonly ReportRow[] | null,
+  withTickets = true,
 ): string[] {
   if (!rows?.length) return [];
   const { noun, sign } = changeWords(report);
@@ -99,17 +124,27 @@ function section(
     return [
       formatDay(date, date.slice(0, 4) !== year),
       change,
-      ticket?.url ? link(key, ticket.url) : key,
+      ...(withTickets ? [ticket?.url ? link(key, ticket.url) : key] : []),
       link(`${sign}${number}`, url),
     ];
   });
+  const headings = [dateHeading, "Change", ...(withTickets ? ["Ticket"] : []), capitalized(noun)];
   return [
     "",
     `## ${heading}`,
     "",
-    `| ${dateHeading} | Change | Ticket | ${capitalized(noun)} |`,
-    "| --- | --- | --- | --- |",
-    ...cells.map((row) => `| ${row.join(" | ")} |`),
+    ...[headings, headings.map(() => "---"), ...cells].map((row) => `| ${row.join(" | ")} |`),
+  ];
+}
+
+/** The merged list, split by why the work was done unless all of it was requested. */
+function mergedSections(report: WorkerReport): string[] {
+  if (isAllRequested(report)) return section(report, "Merged", "Date", report.merged);
+  const ofKind = (kind: WorkKind) => report.merged.filter((row) => row.kind === kind);
+  return [
+    ...section(report, "Requested work", "Date", ofKind("requested")),
+    ...section(report, "Error fixes", "Date", ofKind("error_fix"), false),
+    ...section(report, "Scheduled maintenance", "Date", ofKind("maintenance"), false),
   ];
 }
 
@@ -125,7 +160,7 @@ export function renderWorkerReport(report: WorkerReport): string {
     `# ${escapeText(repository.name)}: delivered ${period.month ? "in " : ""}${periodName(period)}`,
     "",
     summary(report, noun),
-    ...section(report, "Merged", "Date", report.merged),
+    ...mergedSections(report),
     ...section(report, "Waiting for review", "Opened", report.waiting),
     ...section(report, "Closed without merging", "Closed", report.closed),
     "",

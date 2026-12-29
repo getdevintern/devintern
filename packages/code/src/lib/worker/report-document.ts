@@ -8,6 +8,8 @@ import type { ChangeText } from "../code-host/change-texts";
 import type { CodeHostRepository } from "../code-host/provider";
 import { escapeRegExp } from "../report/redact";
 import type { RepositoryPrs } from "../state/agent-pr-stats";
+import type { AgentPrWork, WorkKind } from "../state/agent-pr-work";
+import { AD_HOC_KEY_PREFIX } from "../state/run-lineage";
 import type { AgentPr } from "../state/worker-state";
 import { CONFIDENTIAL_SUMMARY, isConfidentialChange } from "../task/confidential";
 import { dayFormatter } from "./report-period";
@@ -23,7 +25,9 @@ export interface ReportRow {
   url: string;
   /** From the code host; null when it could not be read. */
   title: string | null;
-  /** Null unless the pull request itself names the ticket. */
+  /** Why the work was done; `requested` when that is not known. */
+  kind: WorkKind;
+  /** Null unless the task came from a tracker and the pull request itself names it. */
   ticket: ReportTicket | null;
   /** Merged, opened, or closed on this day, in the report's timezone. */
   date: string;
@@ -36,7 +40,9 @@ export interface WorkerReport {
   period: ReportPeriod;
   counts: {
     merged: number;
-    /** Distinct tickets of the merged rows; null when titles of merged rows are missing. */
+    /** The merged rows of each kind. */
+    mergedByKind: Record<WorkKind, number>;
+    /** Distinct tickets of the merged rows; null when titles of requested merged rows are missing. */
     tickets: number | null;
     /** Null for a period that has ended. */
     waiting: number | null;
@@ -62,10 +68,24 @@ function webUrl(url: string | undefined): string | null {
   return url && /^https?:\/\//i.test(url) ? url : null;
 }
 
+/**
+ * Whether the PR's task key is a tracker's. Without a run that says so, only a
+ * key with a ticket link or the shape of a tracker's (`WEB-12`, `12`) counts:
+ * scheduled runs and error monitors generate keys of their own.
+ */
+function hasTrackerKey(pr: AgentPr, work: AgentPrWork | undefined): boolean {
+  if (!pr.taskKey || pr.taskKey.startsWith(AD_HOC_KEY_PREFIX)) return false;
+  return (
+    work?.fromTracker ??
+    (webUrl(pr.ticketUrl) !== null || /^(?:[A-Z][A-Z0-9_]*-)?\d+$/.test(pr.taskKey))
+  );
+}
+
 /** The title and ticket a row may show, judged by what the host publishes. */
 function publicDetails(
   pr: AgentPr,
   text: ChangeText | undefined,
+  work: AgentPrWork | undefined,
   env: Record<string, string | undefined>,
 ): Pick<ReportRow, "title" | "ticket"> {
   if (!text) return { title: null, ticket: null };
@@ -80,12 +100,10 @@ function publicDetails(
     .replace(/\u200B/g, "")
     .replace(/[\p{Cc}\s]+/gu, " ")
     .trim();
-  // An ad-hoc task's generated key names no ticket.
-  const isTicket = key !== undefined && !key.startsWith("local-");
   return {
     title: title || null,
     ticket:
-      isTicket && namesTask(`${text.title}\n${text.body}`, key)
+      key && hasTrackerKey(pr, work) && namesTask(`${text.title}\n${text.body}`, key)
         ? { key, url: webUrl(pr.ticketUrl) }
         : null,
   };
@@ -109,16 +127,21 @@ export function buildWorkerReport(input: {
   const { name, repository, period, prs, texts, env } = input;
   const dayOf = dayFormatter(period.timezone);
   const rows = (list: readonly AgentPr[], time: (pr: AgentPr) => number): ReportRow[] =>
-    list.map((pr) => ({
-      number: pr.changeNumber,
-      url: pr.webUrl,
-      ...publicDetails(pr, texts.get(pr.changeNumber), env),
-      date: dayOf(time(pr)),
-    }));
+    list.map((pr) => {
+      const work = prs.work.get(pr.webUrl);
+      return {
+        number: pr.changeNumber,
+        url: pr.webUrl,
+        kind: work?.kind ?? "requested",
+        ...publicDetails(pr, texts.get(pr.changeNumber), work, env),
+        date: dayOf(time(pr)),
+      };
+    });
 
   const merged = rows(prs.merged, (pr) => pr.mergedAt ?? pr.updatedAt);
   const waiting = period.ended ? null : rows(prs.open, (pr) => pr.createdAt);
   const closed = rows(prs.closed, (pr) => pr.updatedAt);
+  const ofKind = (kind: WorkKind) => merged.filter((row) => row.kind === kind);
   const missing = (list: readonly ReportRow[]) => list.filter((row) => row.title === null).length;
   return {
     schema: "devintern.worker-report",
@@ -127,8 +150,15 @@ export function buildWorkerReport(input: {
     period,
     counts: {
       merged: merged.length,
+      mergedByKind: {
+        requested: ofKind("requested").length,
+        error_fix: ofKind("error_fix").length,
+        maintenance: ofKind("maintenance").length,
+      },
       tickets:
-        missing(merged) > 0 ? null : new Set(merged.flatMap((row) => row.ticket?.key ?? [])).size,
+        missing(ofKind("requested")) > 0
+          ? null
+          : new Set(merged.flatMap((row) => row.ticket?.key ?? [])).size,
       waiting: waiting?.length ?? null,
       closed: closed.length,
     },

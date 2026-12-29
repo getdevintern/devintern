@@ -37,7 +37,8 @@ const HELP = `Usage: devintern worker report [--repo <name>] [--month YYYY-MM | 
 
 Print what DevIntern delivered in one repository as a Markdown document for a
 client or manager: pull requests merged, waiting for review, and closed without
-merging. Titles come from the code host. Read-only; nothing is sent anywhere.
+merging. Error fixes and scheduled maintenance are listed apart from requested
+work. Titles come from the code host. Read-only; nothing is sent anywhere.
 To report a problem with DevIntern itself, use \`devintern report\`.
 
 Options:

@@ -20,8 +20,8 @@ import { existsSync } from "fs";
 import { resolve } from "path";
 
 import type { InjectedTaskStatus } from "./injected-tasks";
-import { findInjectedTaskOutputParent, listRunOutputs } from "./run-outputs";
-import { configureSqliteConnection } from "./sqlite";
+import { listRunOutputs } from "./run-outputs";
+import { configureSqliteConnection, hasColumn } from "./sqlite";
 import type { RunOrigin, RunRecord, RunStatus } from "./run-recorder";
 
 /** How a run relates to its source run. */
@@ -170,6 +170,35 @@ function originatingRun(db: Database, run: RunRecord): RunRow | null {
   );
 }
 
+/** The run that opened a pull request. */
+export interface PrOpener {
+  id: number;
+  origin: string;
+  automationId: string | null;
+  taskKey: string | null;
+  startedAt: number;
+}
+
+/** {@link originatingRun} for many pull requests, by web URL; one without a recorded run is absent. */
+export function originatingRunsByUrl(db: Database, urls: readonly string[]): Map<string, PrOpener> {
+  const rows = attempt([], () => {
+    // A database opened read-only may predate the column.
+    const automationId = hasColumn(db, "runs", "automation_id") ? "automation_id" : "NULL";
+    return db
+      .query<PrOpener & { url: string }, [string]>(
+        `SELECT id, origin, automationId, taskKey, startedAt, url FROM (
+           SELECT id, origin, ${automationId} AS automationId, task_key AS taskKey,
+             started_at AS startedAt, pr_url AS url,
+             ROW_NUMBER() OVER (PARTITION BY pr_url ORDER BY started_at, id) AS position
+           FROM runs
+           WHERE pr_url IN (SELECT value FROM json_each(?)) AND origin NOT IN (${FOLLOW_UP_SQL})
+         ) WHERE position = 1`,
+      )
+      .all(JSON.stringify(urls));
+  });
+  return new Map(rows.map(({ url, ...run }) => [url, run]));
+}
+
 function toParent(
   row: RunRow,
   relation: LineageRelation,
@@ -187,34 +216,89 @@ function toParent(
   };
 }
 
+/** A run as the lookup of who delegated its task needs it. */
+export interface DelegatedRunRef {
+  id: number;
+  origin: string;
+  taskKey: string;
+  /** When given, a queue row or record from after the run started is about a later task. */
+  startedAt?: number;
+}
+
+/** The run that delegated an ad-hoc task. */
+export interface TaskDelegation {
+  parentRunId: number;
+  /** Who queued it (`injected_tasks.actor`); absent once the queue row was pruned. */
+  actor?: string;
+}
+
+/** Rows by task key, in their order. */
+function groupByKey<T extends { taskKey: string }>(rows: readonly T[]): Map<string, T[]> {
+  const byKey = new Map<string, T[]>();
+  for (const row of rows) byKey.set(row.taskKey, [...(byKey.get(row.taskKey) ?? []), row]);
+  return byKey;
+}
+
 /**
- * The run that delegated this run's ad-hoc task, if any. The queue row is
- * authoritative, including a row with no parent (a task added outside any
+ * The runs that delegated these runs' ad-hoc tasks, by run id. The queue row
+ * is authoritative, including a row with no parent (a task added outside any
  * run); the agent-written outputs record is consulted only for an ad-hoc run
  * (`origin: "local"`, `local-…` key) whose row is absent (pruned). This is the
  * same rule `spawnedTasks` applies, so both sides of a link agree.
  */
-function delegatingRunId(
+export function delegationsOf(
   dbs: LineageDatabases,
-  run: RunRecord,
-  taskKey: string,
-): number | undefined {
-  // `null`: the row exists without a parent. `undefined`: no row (or no queue).
-  const fromQueue = queueRead<number | null | undefined>(dbs, undefined, (queue) => {
-    const row = queue
-      .query("SELECT parent_run_id FROM injected_tasks WHERE task_key = ? LIMIT 1")
-      .get(taskKey) as { parent_run_id: number | null } | null;
-    return row ? row.parent_run_id : undefined;
-  });
-  if (fromQueue === null) return undefined;
-  if (fromQueue !== undefined) return fromQueue;
-  if (run.origin !== "local" || !taskKey.startsWith(AD_HOC_KEY_PREFIX)) return undefined;
-  return attempt(undefined, () => findInjectedTaskOutputParent(dbs.runs, taskKey));
+  runs: readonly DelegatedRunRef[],
+): Map<number, TaskDelegation> {
+  const keys = JSON.stringify([...new Set(runs.map(({ taskKey }) => taskKey))]);
+  const queued = groupByKey(
+    queueRead(dbs, [], (queue) =>
+      queue
+        .query<
+          { taskKey: string; parentRunId: number | null; actor: string; at: number },
+          [string]
+        >(
+          `SELECT task_key AS taskKey, parent_run_id AS parentRunId, actor, created_at AS at
+           FROM injected_tasks WHERE task_key IN (SELECT value FROM json_each(?)) ORDER BY id`,
+        )
+        .all(keys),
+    ),
+  );
+  const recorded = groupByKey(
+    attempt([], () =>
+      dbs.runs
+        .query<{ taskKey: string; parentRunId: number; at: number }, [string]>(
+          `SELECT o.ref_key AS taskKey, o.run_id AS parentRunId, r.started_at AS at
+           FROM run_outputs o JOIN runs r ON r.id = o.run_id
+           WHERE o.kind = 'injected_task' AND o.ref_key IN (SELECT value FROM json_each(?))
+           ORDER BY o.id`,
+        )
+        .all(keys),
+    ),
+  );
+  const result = new Map<number, TaskDelegation>();
+  for (const { id, origin, taskKey, startedAt } of runs) {
+    const aboutRun = ({ at }: { at: number }) => startedAt === undefined || at <= startedAt;
+    const row = queued.get(taskKey)?.find(aboutRun);
+    if (row) {
+      if (row.parentRunId !== null) {
+        result.set(id, { parentRunId: row.parentRunId, actor: row.actor });
+      }
+      continue;
+    }
+    if (origin !== "local" || !taskKey.startsWith(AD_HOC_KEY_PREFIX)) continue;
+    const records = recorded.get(taskKey)?.filter(aboutRun);
+    // A pruned task's key can be used again: the last task before the run started is its own.
+    const record = startedAt === undefined ? records?.[0] : records?.at(-1);
+    if (record) result.set(id, { parentRunId: record.parentRunId });
+  }
+  return result;
 }
 
 function resolveParent(dbs: LineageDatabases, run: RunRecord): RunLineageParent | null {
   if (run.taskKey) {
-    const parentId = delegatingRunId(dbs, run, run.taskKey);
+    const { id, origin, taskKey } = run;
+    const parentId = delegationsOf(dbs, [{ id, origin, taskKey }]).get(id)?.parentRunId;
     const parent =
       parentId !== undefined && parentId !== run.id ? getRunRow(dbs.runs, parentId) : null;
     if (parent) return toParent(parent, "delegated");
