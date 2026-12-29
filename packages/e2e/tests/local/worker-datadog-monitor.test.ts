@@ -15,6 +15,11 @@ import { cliPath } from "../../helpers/worker";
 import { FakeDatadogServer } from "../../providers/fake-datadog";
 
 const PRELOAD = resolve(import.meta.dir, "../../helpers/datadog-redirect-preload.cjs");
+/**
+ * Nothing listens on port 1. A stopped fake's port is no substitute: the OS can
+ * hand it to another test's fake, which then answers the request.
+ */
+const UNREACHABLE_API_URL = "http://127.0.0.1:1";
 const DISPLAY_ID = "datadog-c1726a66-1f64";
 const TASK_KEY = `errors-${DISPLAY_ID}`;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -189,8 +194,7 @@ test.skipIf(!existsSync(cliPath))(
         status: "fail",
         message: expect.stringContaining("no error_tracking_read permission (HTTP 403)"),
       });
-      await datadog.cleanup();
-      expect(await doctorRow()).toMatchObject({
+      expect(await doctorRow({ E2E_DATADOG_API_URL: UNREACHABLE_API_URL })).toMatchObject({
         status: "fail",
         hint: expect.stringContaining("can reach https://api.datadoghq.eu"),
       });
