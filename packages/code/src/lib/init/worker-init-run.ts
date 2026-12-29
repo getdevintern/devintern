@@ -148,8 +148,12 @@ export interface WorkerInitDeps {
   }) => Promise<{ workspaceDir: string; created?: boolean; repoName?: string } | { error: string }>;
   /** Signed-in user lookup for relay onboarding. */
   getUser?: (projectRoot: string, workspaceDir?: string) => Promise<InitUserLike | null>;
-  /** Interactive login for relay onboarding. */
-  signIn?: (projectRoot: string, workspaceDir?: string) => Promise<InitUserLike | null>;
+  /** Interactive login for relay onboarding. `skipCommand` is the later sign-in its prompt names. */
+  signIn?: (
+    projectRoot: string,
+    workspaceDir: string | undefined,
+    skipCommand: string,
+  ) => Promise<InitUserLike | null>;
   /** Register relay sources while persisting state under the workspace home. */
   connectRelay?: (ctx: {
     projectRoot: string;
