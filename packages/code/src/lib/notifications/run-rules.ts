@@ -82,6 +82,7 @@ const SETTLED_STATUSES: ReadonlySet<string> = new Set([
 const AD_HOC_KEY_PREFIX = "local-";
 const MAX_CHILDREN = 100;
 const MAX_REASON_CHARS = 1_000;
+const MAX_TITLE_CAUSE_CHARS = 120;
 
 /** The slice of a `runs` row the rules read. */
 export interface RunFacts {
@@ -223,6 +224,22 @@ function reasonText(reason: string | undefined): string | undefined {
   return reason ? redactText(reason).slice(0, MAX_REASON_CHARS) : undefined;
 }
 
+/**
+ * The reason as a person reads it in an auto-merge title: one line, original
+ * wording, cut at a word boundary. Takes already redacted text, so the cut can
+ * never leave part of a secret behind. Not for group keys (`normalizeCause`).
+ */
+function titleCause(redactedReason: string): string {
+  const line = redactedReason.replace(/\s+/g, " ").trim();
+  const deny = /matches deny pattern\s+(\S+)/i.exec(line);
+  if (deny) return `matches deny pattern ${deny[1]}`;
+  if (line.length <= MAX_TITLE_CAUSE_CHARS) return line;
+  const head = line.slice(0, MAX_TITLE_CAUSE_CHARS);
+  const space = head.lastIndexOf(" ");
+  // One unbroken word longer than the limit is cut inside the word.
+  return `${head.slice(0, space > 0 ? space : MAX_TITLE_CAUSE_CHARS - 1)}…`;
+}
+
 /** Local calendar day (`YYYY-MM-DD`) for per-day groups. */
 export function localDay(epochMs: number): string {
   const date = new Date(epochMs);
@@ -253,7 +270,7 @@ function emitEscalated(emitter: NotificationEmitter, run: RunFacts): void {
     links: runLinks(run),
   };
   if (run.origin === "auto_merge") {
-    const cause = normalizeCause(redactText(run.outcomeReason ?? ""));
+    const cause = titleCause(reason ?? "");
     const pr = run.prUrl ?? (run.prNumber !== undefined ? `#${run.prNumber}` : `run:${run.id}`);
     emitter.emit({
       ...base,
@@ -261,11 +278,8 @@ function emitEscalated(emitter: NotificationEmitter, run: RunFacts): void {
       // correctly when only some of them close, and a re-finished run with a
       // new cause must refresh the same row rather than leave the old one open.
       groupKey: `escalated:auto_merge:${run.repo ?? "unknown"}:${pr}`,
-      title: `Auto-merge left ${prLabel(run)} open: ${cause}`,
-      groupTitle: (count) =>
-        count === 1
-          ? `Auto-merge left ${prLabel(run)} open: ${cause}`
-          : `Auto-merge escalated ${count} times: ${cause}`,
+      // No count here: the dashboard and delivery channels show it themselves.
+      title: `Auto-merge left ${prLabel(run)} open${cause ? `: ${cause}` : ""}`,
       body: reason ? `${prLabel(run)}: ${reason}` : undefined,
       appendLinks: true,
     });
