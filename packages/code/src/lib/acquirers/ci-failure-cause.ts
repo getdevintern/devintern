@@ -21,16 +21,20 @@ const CAUSE_PATTERNS = [
   /^(##\[error\]|::error\b)/,
   // Failed tests: bun, jest/vitest, go, pytest, mocha.
   /^\s*\(fail\)/,
-  /^\s*[✗✘✖×⨯]\s/,
+  /^\s*[✕✗✘✖×⨯]\s/,
+  /^\s*● (?!Console$)/,
   /^\s*(--- FAIL:|FAIL(ED)?\s)/,
   /^test .+ \.\.\. FAILED$/, // cargo
   // Compiler and linter diagnostics.
   /\berror TS\d+/,
   /^error(\[\w+\])?:/i,
   /^\S+\.\w+(:#|\(#\)):?\s+(fatal )?error\b/i,
+  // Go's compiler and vet print no "error".
+  /^(vet: )?\S+\.go:#:?\s/,
   // Totals, so one more error of a kind already present is noticed.
   /^\s*(Found )?[1-9]\d* (fail|failed|failing|failures?|errors?)\b/i,
   /^Found .*\b[1-9]\d* errors?\b/i,
+  /^\s*(Test Suites|Test Files|Tests):?\s+[1-9]\d* failed\b/, // jest, vitest
   // The failing task of a monorepo runner.
   /^Failed:\s/,
 ];
@@ -42,6 +46,11 @@ const GENERIC_PATTERNS = [
   /^\s*(Found )?[1-9]\d* (fail|failed|failing|failures?|errors?)\b/i,
   /^Found .*\b[1-9]\d* errors?\b/i,
   /^Failed:\s/,
+  /^\s*(Test Suites|Test Files|Tests):?\s+[1-9]\d* failed\b/,
+  // A failing file or package, not what failed in it (vitest adds ` > test`).
+  /^\s*FAIL\s(?!.* > |.*::)/,
+  // Jest's crashed suite; the error under it is what identifies it.
+  /^\s*● Test suite failed to run$/,
   // ESLint's total, and cargo's closing lines.
   /^\s*[✗✘✖×⨯]\s+# problems/,
   /^error: (test|doctest|test run) failed\b/,
@@ -58,6 +67,14 @@ const GENERIC_PATTERNS = [
 const ESLINT_ROW = /^\s+\d+:\d+(?=\s+error\s)/;
 const RUSTC_POSITION = /^\s+-->\s/;
 
+/**
+ * Lines that need one below them: an Oxlint message its `╭─[file:3:5]`
+ * position, Jest's crashed suite the error it prints next.
+ */
+const OXLINT_MESSAGE = /^\s*×\s/;
+const OXLINT_POSITION = /^\s*╭─\[/;
+const JEST_SUITE_ERROR = /^\s*● Test suite failed to run$/;
+
 /** Mask timestamps, positions, durations, temp paths and ids; keep the message. */
 function maskLine(line: string): string {
   return (
@@ -73,11 +90,17 @@ function maskLine(line: string): string {
       // `file.ts:10:2` and `file.ts(10,2)`: another change shifts positions.
       .replace(/(\.\w+):\d+(:\d+)?/g, "$1:#")
       .replace(/(\.\w+)\(\d+,\d+\)/g, "$1(#)")
+      // Babel's `Unexpected token (3:5)`.
+      .replace(/\(\d+:\d+\)/g, "(#)")
       .replace(/\b\d+(\.\d+)?\s?(ms|s|m)\b/g, "<time>")
       // Warnings do not fail a job, but totals count them on the same line.
       .replace(/\b\d+ warnings?\b/gi, "# warnings")
       .replace(/\b\d+ problems?(?= \()/g, "# problems")
+      // Passed and total counts grow with every test a change adds.
+      .replace(/^(\s*(Test Suites|Test Files|Tests):?\s+\d+ failed)\b.*/, "$1")
       .trimEnd()
+      // Jest and go print a duration on some runs only.
+      .replace(/\s*[([]<time>[)\]]$/, "")
   );
 }
 
@@ -99,15 +122,34 @@ function causeOf(line: string, heading: string | undefined): string | undefined 
   return CAUSE_PATTERNS.some((pattern) => pattern.test(line)) ? line : undefined;
 }
 
+/** The line still waiting for its second half after `line`, if any. */
+function openAfter(line: string, open: string | undefined): string | undefined {
+  if (OXLINT_MESSAGE.test(line) || JEST_SUITE_ERROR.test(line)) return line.trim();
+  // A blank line, or the rest of a wrapped Oxlint message.
+  return line === "" || /^\s+│/.test(line) ? open : undefined;
+}
+
+/** The cause `line` completes, if it is the second half of `open`. */
+function completedCause(line: string, open: string | undefined): string | undefined {
+  if (open === undefined || line === "") return undefined;
+  if (OXLINT_MESSAGE.test(open) && !OXLINT_POSITION.test(line)) return undefined;
+  return `${open} ${line.trim()}`;
+}
+
 /** How often each cause line occurs in a job log. */
 function causeLines(log: string): Map<string, number> {
   const counts = new Map<string, number>();
+  const count = (cause: string | undefined) => {
+    if (cause !== undefined) counts.set(cause, (counts.get(cause) ?? 0) + 1);
+  };
   let heading: string | undefined;
+  let open: string | undefined;
   for (const raw of stripAnsi(log).split(/\r?\n/)) {
     const line = maskLine(raw);
     heading = headingAfter(line, heading);
-    const cause = causeOf(line, heading);
-    if (cause !== undefined) counts.set(cause, (counts.get(cause) ?? 0) + 1);
+    count(causeOf(line, heading));
+    count(completedCause(line, open));
+    open = openAfter(line, open);
   }
   return counts;
 }

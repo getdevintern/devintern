@@ -98,6 +98,84 @@ describe("compareFailureCauses", () => {
     expect(compare(log, log)).toBe("unsure");
   });
 
+  type Failure = [test: string, position?: number];
+  const jest = (failures: Failure[], { passed = 3, time = "5 ms", verbose = false } = {}) =>
+    [
+      `FAIL src/math.test.js (${time})`,
+      ...(verbose ? failures.map(([name]) => `    ✕ ${name} (${time})`) : []),
+      ...failures.map(
+        ([name, line = 4]) =>
+          `  ● math › ${name}\n\n    expect(received).toBe(expected)\n\n      at src/math.test.js:${line}:19`,
+      ),
+      "",
+      "Test Suites: 1 failed, 1 total",
+      `Tests:       ${failures.length} failed, ${passed} passed, ${failures.length + passed} total`,
+      `Time:        ${time}`,
+    ].join("\n");
+  const goBuild = (errors: string[]) =>
+    `# example.com/pkg\n${errors.join("\n")}\nFAIL\texample.com/pkg [build failed]\nFAIL`;
+  const goTest = (names: string[], time = "0.00s") =>
+    `${names.map((name) => `--- FAIL: ${name} (${time})\n    a_test.go:9: wrong`).join("\n")}\n` +
+    `FAIL\nFAIL\texample.com/pkg\t${time}\nFAIL`;
+  const oxlint = (files: string[], line = 1) =>
+    files
+      .map(
+        (file) =>
+          `  × eslint(no-debugger): \`debugger\` statement is not allowed\n   ╭─[${file}:${line}:1]\n ${line} │ debugger;\n   ╰────\n`,
+      )
+      .join("\n") + `\nFound 0 warnings and ${files.length} errors.`;
+  const crashed = (error: string) =>
+    `FAIL src/a.test.js\n  ● Test suite failed to run\n\n    ${error}\n\nTest Suites: 1 failed, 1 total`;
+  const later = { passed: 9, time: "1.2 s" };
+
+  test.each([
+    [
+      "a second Jest test",
+      jest([["adds"], ["own"]]),
+      jest([["adds"]]),
+      jest([["adds", 40]], later),
+    ],
+    ["another Jest test", jest([["own"]]), jest([["adds"]]), jest([["adds", 40]], later)],
+    [
+      "a verbose Jest test",
+      jest([["adds"], ["own"]], { verbose: true }),
+      jest([["adds"]], { verbose: true }),
+      jest([["adds", 40]], { ...later, verbose: true }),
+    ],
+    [
+      "a second Go compile error",
+      goBuild(["pkg/a.go:3:2: undefined: base", "pkg/b.go:9:2: undefined: own"]),
+      goBuild(["pkg/a.go:3:2: undefined: base"]),
+      goBuild(["pkg/a.go:30:7: undefined: base"]),
+    ],
+    [
+      "a Go test",
+      goTest(["TestBase", "TestOwn"]),
+      goTest(["TestBase"]),
+      goTest(["TestBase"], "1.50s"),
+    ],
+    ["an Oxlint file", oxlint(["src/b.ts"]), oxlint(["src/a.ts"]), oxlint(["src/a.ts"], 7)],
+    [
+      "a crashed Jest suite",
+      crashed("Cannot find module './own' from 'src/a.test.js'"),
+      crashed("SyntaxError: src/a.js: Unexpected token (3:5)"),
+      crashed("SyntaxError: src/a.js: Unexpected token (8:1)"),
+    ],
+  ])("%s of its own is not inherited", (_name, ours, base, inherited) => {
+    expect(compare(ours, base)).toBe("different");
+    expect(compare(inherited, base)).toBe("same");
+  });
+
+  test.each([
+    "FAIL src/math.test.js",
+    "FAIL src/math.test.js (5.2 s)\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total",
+    goBuild([]),
+    "FAIL\texample.com/pkg\t0.01s",
+    "FAIL src/a.test.js\n  ● Test suite failed to run",
+  ])("a failing file or package alone is never a match: %s", (log) => {
+    expect(compare(log, log)).toBe("unsure");
+  });
+
   test("a log that states no cause is never a match", () => {
     const bare =
       'error: script "x" exited with code 1\n##[error]Process completed with exit code 1.';
