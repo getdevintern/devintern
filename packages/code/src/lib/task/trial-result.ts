@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from "child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 
@@ -17,7 +17,7 @@ import { taskOutputDir } from "../config/output-dir";
 import { redactSecrets, stripAnsi } from "../observability/worker-logs";
 import { getActiveRunContext } from "../state/run-recorder";
 import { Utils } from "../utils";
-import { stageWorkTreeChanges } from "../utils/git-stage";
+import { copyGitIndex, stageWorkTreeChanges } from "../utils/git-stage";
 import { writeSecretFile } from "../utils/secret-file";
 import { WORKSPACE_REPO_ENV } from "../workspace/env";
 import { isSecretLikePath } from "./secret-paths";
@@ -99,8 +99,7 @@ export function readTrialDiff(cwd: string, base: string, maxBytes?: number): Tri
     });
     if (located.status !== 0) return { ok: false, error: located.stderr.trim() };
     const [root = cwd, index = ""] = located.stdout.trim().split("\n");
-    const source = resolve(cwd, index);
-    if (existsSync(source)) copyFileSync(source, indexFile);
+    copyGitIndex(resolve(cwd, index), indexFile);
 
     const skipped = new Set<string>();
     const staged = stageWorkTreeChanges(root, {

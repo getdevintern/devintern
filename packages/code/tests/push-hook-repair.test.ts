@@ -7,7 +7,15 @@
 
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { getHarness, UsageLimitError } from "@devintern/agent-harness";
@@ -406,6 +414,23 @@ describe("repairFingerprint", () => {
     expect(repairFingerprint(work)).toBe(clean);
     git(work, "commit -q --amend -m reworded");
     expect(repairFingerprint(work)).not.toBe(clean);
+  });
+
+  test("sees a same-size edit made in the same second as the last index write", () => {
+    // Git compares such a file's content only while the index is no newer than
+    // the file. Pin the times, so the edit is invisible to a plain stat check.
+    const second = new Date("2020-01-01T00:00:00Z");
+    const file = join(work, "code.txt");
+    git(work, "config core.trustctime false");
+    writeFileSync(file, "try 1\n");
+    utimesSync(file, second, second);
+    git(work, "commit -q -a -m try");
+    utimesSync(join(work, ".git/index"), second, second);
+    const before = repairFingerprint(work);
+
+    writeFileSync(file, "try 2\n");
+    utimesSync(file, second, second);
+    expect(repairFingerprint(work)).not.toBe(before);
   });
 
   test("is undefined outside a repository", () => {

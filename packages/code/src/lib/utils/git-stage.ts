@@ -1,6 +1,6 @@
 import { spawnSync } from "child_process";
 import type { Stats } from "fs";
-import { lstatSync } from "fs";
+import { copyFileSync, existsSync, lstatSync, statSync, utimesSync } from "fs";
 import { join } from "path";
 import { inheritedExcludesFile, isSandboxPlaceholderPath } from "./sandbox-placeholders";
 
@@ -74,6 +74,22 @@ function listRealUntracked(dir: string): GitFailure | UntrackedListing {
 }
 
 /**
+ * Copy a worktree's index for a {@link stageWorkTreeChanges} snapshot. Does
+ * nothing when the worktree has no index yet.
+ *
+ * Git re-reads a file whose stat data looks unchanged only when the file is at
+ * least as new as the index. A copy with a fresh time would hide a same-size
+ * edit made right after the last index write, so the copy keeps the original's
+ * time, rounded down to err towards re-reading.
+ */
+export function copyGitIndex(source: string, target: string): void {
+  if (!existsSync(source)) return;
+  const written = Math.floor(statSync(source).mtimeMs / 1000);
+  copyFileSync(source, target);
+  utimesSync(target, written, written);
+}
+
+/**
  * Stage real work in a worktree an agent just edited: every change to tracked
  * files (`git add -u`, which also marks resolved merge conflicts and records
  * deletions) plus new untracked files that are not ignored and are not
@@ -89,7 +105,7 @@ function listRealUntracked(dir: string): GitFailure | UntrackedListing {
  * elsewhere out of the commit and mis-match the root-relative placeholders.
  *
  * @param dir - Any directory inside the worktree
- * @param snapshot - Stage into this copy of the index instead, leaving out the
+ * @param snapshot - Stage into this {@link copyGitIndex} copy instead, leaving out the
  *   new files `skip` matches; the worktree's own index is not touched
  * @returns `success: false` with the git error when a staging command fails
  */
