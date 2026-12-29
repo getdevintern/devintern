@@ -39,6 +39,9 @@ interface GitLabClientOptions {
   proxy?: string;
 }
 
+/** A failure that re-running the ticket cannot fix. */
+class PermanentMergeRequestError extends Error {}
+
 /** Experimental GitLab.com and GitLab Self-Managed merge-request creator. */
 export class GitLabMRClient extends PRClient {
   private apiUrl: string;
@@ -135,9 +138,11 @@ export class GitLabMRClient extends PRClient {
       await this.checkVersion(warnings);
       const project = await this.resolveProject(prInfo.repository);
       const targetBranch = prInfo.targetBranch || project.default_branch;
+      // Stays unset until someone fixes the project or the token's access to it.
       if (!targetBranch) {
         return {
           success: false,
+          permanent: true,
           message: `GitLab project ${project.path_with_namespace} has no default branch`,
           warnings,
         };
@@ -179,8 +184,14 @@ export class GitLabMRClient extends PRClient {
             };
           }
         }
+        // Validation errors and an unknown project fail the same way on every
+        // run. 409 is GitLab's "a merge request for this branch already exists":
+        // finding none above may be a race with its creation or closing, so it
+        // stays retryable, as do 401/403/429/5xx (tokens, rate limits, outages).
+        const permanent = [400, 404, 422].includes(response.status);
         return {
           success: false,
+          ...(permanent ? { permanent: true } : {}),
           message: `GitLab MR creation failed: ${await this.errorMessage(response)}`,
           warnings,
         };
@@ -197,6 +208,7 @@ export class GitLabMRClient extends PRClient {
     } catch (error) {
       return {
         success: false,
+        ...(error instanceof PermanentMergeRequestError ? { permanent: true } : {}),
         message: `GitLab MR creation failed: ${(error as Error).message}`,
         warnings,
       };
@@ -254,17 +266,30 @@ export class GitLabMRClient extends PRClient {
   private async resolveProject(projectPath: string): Promise<GitLabProject> {
     const response = await this.request(`/projects/${encodeURIComponent(projectPath)}`);
     if (!response.ok) {
-      throw new Error(`project lookup failed: ${await this.errorMessage(response)}`);
+      const message = `project lookup failed: ${await this.errorMessage(response)}`;
+      // GitLab answers 404 for a project that is absent or hidden from the token.
+      if (response.status === 404) throw new PermanentMergeRequestError(message);
+      throw new Error(message);
     }
     return bodyParser(projectSchema, "project lookup")(await response.json());
   }
 
-  private async requireBranch(projectId: number, branch: string, role: string): Promise<void> {
+  private async requireBranch(
+    projectId: number,
+    branch: string,
+    role: "source" | "target",
+  ): Promise<void> {
     const response = await this.request(
       `/projects/${projectId}/repository/branches/${encodeURIComponent(branch)}`,
     );
     if (!response.ok) {
-      throw new Error(`${role} branch '${branch}' was not found or is inaccessible`);
+      const message = `${role} branch '${branch}' was not found or is inaccessible`;
+      // A missing target needs a person. A missing source does not: the re-run
+      // pushes a branch of its own.
+      if (role === "target" && response.status === 404) {
+        throw new PermanentMergeRequestError(message);
+      }
+      throw new Error(message);
     }
   }
 

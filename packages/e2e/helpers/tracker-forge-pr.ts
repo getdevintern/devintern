@@ -44,6 +44,8 @@ export interface ForgeRemoteOptions {
   token: string;
   /** Project labels the forge serves; defaults to none. */
   labels?: string[];
+  /** Refuse every MR create; see {@link FakeGitlabMergeRequestCreation}. */
+  rejection?: { status: number; message: string };
   /**
    * Instance URL the worker sees for the forge (remote URL and
    * `GITLAB_CODE_HOST_URL`), for example a front composing it with a tracker
@@ -83,7 +85,7 @@ export async function startForgeRemote(
     sourceBranch: options.sourceBranch,
     targetBranch: worker.baseBranch,
     token: options.token,
-    mergeRequestCreation: { labels: options.labels ?? [] },
+    mergeRequestCreation: { labels: options.labels ?? [], rejection: options.rejection },
     projectPath: options.projectPath,
     pathPrefix: options.pathPrefix,
     decoyProjectPaths: options.decoyProjectPaths,
