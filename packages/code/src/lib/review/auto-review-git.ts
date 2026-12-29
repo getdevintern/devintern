@@ -11,6 +11,7 @@ import { isTrialRun } from "../automation/trial-env";
 import { branchPushRefspec } from "../utils/branch-name";
 import { gitCredentialEnv, redactGitCredentials } from "../utils/git-credentials";
 import { hasStagedChanges, stageWorkTreeChanges } from "../utils/git-stage";
+import { sharedCloneGitEnv } from "../utils/shared-clone-git-env";
 
 /**
  * Stage tracked changes and new files (skipping sandbox placeholders) and
@@ -49,8 +50,10 @@ export function commitChanges(message: string, workingDir: string): void {
       return;
     }
 
-    execFileSync("git", ["commit", "-m", message], {
+    const args = ["commit", "-m", message];
+    execFileSync("git", args, {
       cwd: workingDir,
+      env: sharedCloneGitEnv(args, process.env, workingDir),
       maxBuffer: 10 * 1024 * 1024,
       encoding: "utf-8",
     });
@@ -83,8 +86,10 @@ export function amendCommit(additionalMessage: string, workingDir: string): void
 
     const newMessage = `${existingMessage}\n\n${additionalMessage}`;
 
-    execFileSync("git", ["commit", "--amend", "-m", newMessage], {
+    const args = ["commit", "--amend", "-m", newMessage];
+    execFileSync("git", args, {
       cwd: workingDir,
+      env: sharedCloneGitEnv(args, process.env, workingDir),
       maxBuffer: 10 * 1024 * 1024,
       encoding: "utf-8",
     });
