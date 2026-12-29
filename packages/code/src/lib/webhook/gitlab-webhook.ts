@@ -25,6 +25,7 @@ import type { WebhookServerConfig } from "../../types/github-webhooks";
 
 import { jsonResponse, rateLimiter, reviewQueue, runtime } from "./runtime";
 import type { WebhookDeliveryRef } from "./runtime";
+import type { ClientAddress } from "./client-address";
 import { deferIfProviderBlocked, throwIfChainNetworkBlocked } from "./provider-block-defer";
 import { classifyWebhookError } from "./webhook-errors";
 import { listenerMayAct } from "./public-access";
@@ -103,12 +104,9 @@ function markTargetHandled(eventId: string | undefined, target: AgentPr): void {
 export async function handleGitLabWebhook(
   request: Request,
   config: WebhookServerConfig,
+  client: ClientAddress,
 ): Promise<Response> {
-  const clientIp =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip") ||
-    "unknown";
-  if (!rateLimiter.isAllowed(clientIp)) {
+  if (!rateLimiter.isAllowed(client.ip)) {
     return jsonResponse({ error: "Rate limit exceeded" }, 429);
   }
   if (!config.gitlabWebhookSecret && !config.gitlabWebhookSigningToken) {
