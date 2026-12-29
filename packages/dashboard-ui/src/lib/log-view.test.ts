@@ -36,3 +36,8 @@ test("emptyLogsCopy names the active level filter", () => {
   expect(emptyLogsCopy("all", "").title).toBe("No log entries in this window");
   expect(emptyLogsCopy("all", "push").title).toBe("No matching entries");
 });
+
+test("emptyLogsCopy says when older entries were not read", () => {
+  expect(emptyLogsCopy("error", "", true).body).toStartWith("Older entries were not read. ");
+  expect(emptyLogsCopy("error", "").body).not.toContain("not read");
+});

@@ -218,9 +218,10 @@ export function LogsView() {
 
       {data && !data.available ? <LogsUnavailable sources={data.sources} /> : null}
 
-      {/* Not while the previous filter's answer is still on screen. */}
+      {/* Not while the previous filter's answer is still on screen. With entries
+          returned, `truncated` may only mean the response limit. */}
       {data && data.available && dataUrl === url && visible.length === 0 ? (
-        <EmptyState {...emptyLogsCopy(level, query)} />
+        <EmptyState {...emptyLogsCopy(level, query, data.truncated && data.entries.length === 0)} />
       ) : null}
 
       {data && data.available && visible.length > 0 ? (
