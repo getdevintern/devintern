@@ -1,3 +1,4 @@
+import { PrStateLabel } from "@/components/PrStateLabel";
 import { StatusBadge, StatusPill } from "@/components/shared";
 import { TrialBadge } from "@/components/TrialBadge";
 import { TicketKey } from "@/components/TicketKey";
@@ -6,7 +7,6 @@ import { automationHash } from "@/lib/routes";
 import { succeededOutcome } from "@/lib/run-outcome";
 import { runWorkLink } from "@/lib/run-work";
 import { runTitle } from "./helpers";
-import { PrStateLabel } from "./PullRequest";
 
 /** What the run worked on, how it ended, the state of its PR, and its title. */
 export function RunHeading({

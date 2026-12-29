@@ -4,6 +4,8 @@ import { describeEvent, isSupervisorAction } from "@/components/plans/plan-event
 import { SupervisorStatePill } from "@/components/plans/plan-status";
 import { Button } from "@/components/ui/button";
 import { CodeAndLinks, MarkdownText } from "@/lib/markdown";
+import { prName } from "@/lib/plan-waits";
+import type { MergeWait } from "@/lib/plan-waits";
 import type { PlanView, SupervisorInstruction } from "@/lib/plans";
 import { formatPastTime, formatTime } from "@/lib/utils";
 
@@ -17,7 +19,7 @@ const RECENT_ACTIONS = 5;
 const MAX_INSTRUCTION_CHARS = 4000;
 
 /** The state in a sentence: what a running turn is on, when a limit ends. */
-function stateLine(supervisor: PlanView["supervisor"]): string {
+function stateLine(supervisor: PlanView["supervisor"], waits: MergeWait[]): string {
   switch (supervisor.state) {
     case "running":
       return supervisor.detail ? `Working on ${supervisor.detail}` : "Working on a turn";
@@ -29,8 +31,13 @@ function stateLine(supervisor: PlanView["supervisor"]): string {
       return supervisor.until
         ? `Usage-limited until ${formatTime(supervisor.until)}; it resumes by itself`
         : "Usage-limited; it resumes by itself";
-    default:
-      return "Nothing needs it right now";
+    default: {
+      const [first, ...others] = waits;
+      if (!first) return "Nothing needs it right now";
+      const merged =
+        others.length === 0 ? `${prName(first.prUrl)} is merged` : "the open PRs are merged";
+      return `Waiting for a merge: the plan continues once ${merged}`;
+    }
   }
 }
 
@@ -115,12 +122,15 @@ function InstructForm({
 /** The plan supervisor as the dashboard shows it: state, usage, recent actions, and a way to steer it. */
 export function SupervisorPanel({
   plan,
+  waits = [],
   onTogglePause,
   onInstruct,
   disabled,
   hint,
 }: {
   plan: PlanView;
+  /** Open PRs that keep tasks from starting. */
+  waits?: MergeWait[];
   onTogglePause?: () => void;
   onInstruct?: InstructHandler;
   /** No act access, or a request in flight. */
@@ -155,7 +165,7 @@ export function SupervisorPanel({
           </Button>
         ) : null}
       </div>
-      <p data-testid="supervisor-state-line">{stateLine(supervisor)}</p>
+      <p data-testid="supervisor-state-line">{stateLine(supervisor, waits)}</p>
       <p data-testid="supervisor-usage" className="text-xs text-muted-foreground">
         {supervisor.turns} of {supervisor.maxTurns} turns used
         {supervisor.personTurns > 0
