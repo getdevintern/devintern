@@ -77,7 +77,8 @@ function registerValidate(server: McpServer, ctx: McpContext): void {
       description:
         "Run the same parsing and semantic validation as a live reload on a full workspace.toml " +
         "text. Writes nothing. Returns ok, or the list of errors; restartRequired lists " +
-        "startup-only settings the change touches.",
+        "startup-only settings the change touches. The running worker restarts itself when idle " +
+        "to apply them unless [worker] restart_on_config_change = false.",
       inputSchema: { toml: z.string().describe("Full workspace.toml text") },
       outputSchema: z.looseObject({
         ok: z.boolean(),
@@ -99,7 +100,9 @@ function registerProposeWorkspaceChange(server: McpServer, ctx: McpContext): voi
       description:
         "Propose a full replacement workspace.toml. It is validated first (invalid configs are " +
         "rejected with the errors) and stored as a pending proposal with a unified diff; nothing " +
-        "is applied. baseHash must be the one get_workspace_config returned." +
+        "is applied. A startup-only change takes effect after the worker restarts itself when " +
+        "idle (unless [worker] restart_on_config_change = false). baseHash must be the one " +
+        "get_workspace_config returned." +
         CHECK_OUTCOME,
       inputSchema: {
         toml: z.string().describe("Full new workspace.toml text, secret placeholders unchanged"),

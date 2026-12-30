@@ -123,9 +123,29 @@ test("a rejected reload shows the reason and the startup-only keys", () => {
   expect(html).toContain("The worker rejected the latest save");
   expect(html).toContain("[defaults].tracker is startup-only; restart the worker to change it.");
   expect(html).toContain("A reload is all-or-nothing.");
+  expect(html).toContain("the worker restarts itself once running jobs finish");
   expect(html).toContain("name, tracker, env_file, inline env, or adding/removing a team");
   expect(html).toContain("[worker.schedule]");
   expect(html).not.toContain("Fix the error in workspace.toml");
+});
+
+test("a rejected startup-only change says restart is manual when auto-restart is off", () => {
+  const config = workspaceConfig();
+  config.worker.restartOnConfigChange = false;
+  const html = render(
+    okResponse(config, {
+      staleSinceWorkerStart: true,
+      configSync: "rejected",
+      appliedConfig: {
+        appliedAt: 1_800_000_000_000,
+        fileModifiedAt: 1_800_000_000_000,
+        rejectedReason: "[defaults].tracker is startup-only; restart the worker to change it.",
+        rejectedAt: 1_800_000_200_000,
+      },
+    }),
+  );
+  expect(html).toContain("until you restart the worker or revert that setting");
+  expect(html).not.toContain("the worker restarts itself");
 });
 
 test("a rejection that is not a startup-only change shows the reason and a fix hint", () => {

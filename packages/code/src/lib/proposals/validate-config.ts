@@ -8,7 +8,8 @@
  * disk is needed) and checked with the reload validator's own rules
  * ({@link workspaceReloadProblems}). Changes to startup-only settings are
  * reported as needing a restart rather than as errors: the edit is valid, the
- * running worker just will not pick it up live.
+ * running worker keeps its previous config and restarts itself when idle
+ * (unless `[worker] restart_on_config_change = false`).
  */
 
 import { createChangeDetector } from "../acquirers/change-detector";
@@ -33,7 +34,7 @@ export type WorkspaceValidation =
   | {
       ok: true;
       counts: WorkspaceConfigCounts;
-      /** Startup-only settings this change touches; the worker must restart to apply them. */
+      /** Startup-only settings this change touches; the running worker restarts itself when idle (unless `[worker] restart_on_config_change = false`). */
       restartRequired: string[];
       config: WorkspaceConfig;
     }

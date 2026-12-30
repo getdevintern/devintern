@@ -1813,6 +1813,19 @@ describe("resolveWorkerStatus PID-namespace liveness", () => {
     );
   }
 
+  test("reports a pending restart with its reason for the live worker's own pid", () => {
+    writeWorkspaceLock({ pid: process.pid });
+    writeRestartStatus({ reason: "config change ([[teams]])" });
+
+    expect(resolveWorkerStatus(workspaceDir).restartPending).toEqual({
+      state: "waiting",
+      requestedAt: 1_000,
+      running: 2,
+      updatedAt: 2_000,
+      reason: "config change ([[teams]])",
+    });
+  });
+
   test("reports a pending restart for the live worker's own pid", () => {
     writeWorkspaceLock({ pid: process.pid });
     writeRestartStatus({});

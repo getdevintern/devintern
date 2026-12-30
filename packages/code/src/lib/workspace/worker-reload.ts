@@ -9,7 +9,9 @@ import { warnUninstalledHarnessPins } from "../agent/selection";
 import { harnessPinnedJobs, loadWorkerWorkspaceConfig } from "./config";
 import type { WorkspaceConfig } from "./config";
 import { appliedConfigRecorder, WorkspaceConfigReloader } from "./config-reload";
+import type { ReloadOutcome } from "./config-reload";
 import { teamPrSyncSandboxError } from "./team-pr-sync";
+import { createConfigRestartScheduler } from "./worker-config-restart";
 import { isAutomationsOnly } from "./worker-mode";
 import type { WorkerRuntime } from "./worker-runtime";
 
@@ -155,7 +157,10 @@ export function workspaceReloadProblems(
  * rejects runtime-incompatible edits before the shared config instance is
  * mutated (see `applyWorkspaceConfig`). Edits it allow apply live — including
  * the whole `[worker]` section (e.g. `auto_update`); the settings in
- * {@link STARTUP_ONLY_SETTINGS} need a restart.
+ * {@link STARTUP_ONLY_SETTINGS} need a restart. A reload whose only problem is
+ * a startup-only change schedules a when-idle restart from
+ * {@link startWorkerConfigReloader} when `[worker] restart_on_config_change`
+ * is enabled.
  */
 export function validateReloadedWorkspaceConfig(
   next: WorkspaceConfig,
@@ -174,7 +179,7 @@ export function validateReloadedWorkspaceConfig(
 /** Running worker reloader; the applied-config record waits for the worker lock. */
 export interface WorkerConfigReloader {
   /** Re-read the file now (e.g. once the worker lock is held). */
-  reload(reason: string): void;
+  reload(reason: string): ReloadOutcome;
   /** Start writing the applied-config record (call only while holding the worker lock). */
   markLockHeld(): void;
 }
@@ -198,27 +203,63 @@ export function startWorkerConfigReloader(options: {
   multiTeam: boolean;
   /** Running change-detector sources (see {@link ReloadValidationContext}). */
   sourceCount: number;
+  /** Injectable logger, clock, and handoff check (tests). */
+  log?: (message: string) => void;
+  warn?: (message: string) => void;
+  now?: () => number;
+  pid?: number;
+  restartTimeoutMs?: number;
+  isRestartPending?: () => boolean;
 }): WorkerConfigReloader {
   const { runtime, config, configPath, workspaceDir, multiTeam, sourceCount } = options;
+  const context: ReloadValidationContext = { multiTeam, sourceCount, workspaceDir };
+  const restartScheduler = createConfigRestartScheduler({
+    workspaceDir,
+    ...(options.pid !== undefined ? { pid: options.pid } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.restartTimeoutMs !== undefined ? { timeoutMs: options.restartTimeoutMs } : {}),
+    ...(options.log !== undefined ? { log: options.log } : {}),
+    ...(options.warn !== undefined ? { warn: options.warn } : {}),
+    ...(options.isRestartPending !== undefined
+      ? { isRestartPending: options.isRestartPending }
+      : {}),
+  });
   let holdsWorkerLock = false;
+  let restartOnlyReload = false;
   const recordReloadOutcome = appliedConfigRecorder(workspaceDir, configPath);
   const reloader = new WorkspaceConfigReloader({
     configPath,
     current: config,
     load: loadWorkerWorkspaceConfig,
-    validate: (next, active) =>
-      validateReloadedWorkspaceConfig(next, active, { multiTeam, sourceCount, workspaceDir }),
+    validate: (next, active) => {
+      restartOnlyReload = false;
+      const problems = workspaceReloadProblems(next, active, context);
+      if (problems.errors.length === 0 && problems.restartRequired.length > 0) {
+        restartOnlyReload = true;
+        if (next.worker.restartOnConfigChange) {
+          const changed = new Set(problems.restartRequired);
+          const sections = STARTUP_ONLY_SETTINGS.filter((setting) =>
+            changed.has(setting.message),
+          ).map((setting) => setting.section);
+          restartScheduler.schedule(sections);
+        } else {
+          restartScheduler.cancelIfQueued();
+        }
+      }
+      validateReloadedWorkspaceConfig(next, active, context);
+    },
     onApplied: (updated) => runtime.applyConfig(updated),
     onOutcome: (outcome) => {
+      const restartOnly = restartOnlyReload;
+      restartOnlyReload = false;
       if (holdsWorkerLock) recordReloadOutcome(outcome);
+      if (!restartOnly) restartScheduler.cancelIfQueued();
     },
   });
   reloader.start();
   runtime.onStop("config reloader", () => reloader.stop());
   return {
-    reload: (reason) => {
-      reloader.reload(reason);
-    },
+    reload: (reason) => reloader.reload(reason),
     markLockHeld: () => {
       holdsWorkerLock = true;
     },

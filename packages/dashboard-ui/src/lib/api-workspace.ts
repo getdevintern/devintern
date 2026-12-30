@@ -147,6 +147,7 @@ export interface WorkspaceConfigView {
   };
   worker: {
     autoUpdate: boolean;
+    restartOnConfigChange: boolean;
     schedule: {
       active: WorkspaceTimeWindow[];
       blocked: WorkspaceTimeWindow[];

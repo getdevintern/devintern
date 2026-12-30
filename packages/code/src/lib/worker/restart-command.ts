@@ -25,6 +25,7 @@ import {
 import {
   clearWorkerRestartRequest,
   clearWorkerRestartStatus,
+  DEFAULT_WORKER_RESTART_TIMEOUT_MS,
   MAX_WORKER_RESTART_TIMEOUT_MS,
   readWorkerRestartRequest,
   readWorkerRestartStatus,
@@ -36,7 +37,7 @@ export const WORKER_RESTART_JSON_SCHEMA = "devintern.worker-restart";
 export const WORKER_RESTART_JSON_VERSION = 1;
 
 /** How long the worker may wait for running jobs by default (1 hour). */
-const DEFAULT_RESTART_IDLE_TIMEOUT_SECONDS = 60 * 60;
+const DEFAULT_RESTART_IDLE_TIMEOUT_SECONDS = DEFAULT_WORKER_RESTART_TIMEOUT_MS / 1000;
 
 /** Largest accepted --timeout; mirrors the request parser's bound (one day). */
 const MAX_RESTART_IDLE_TIMEOUT_SECONDS = MAX_WORKER_RESTART_TIMEOUT_MS / 1000;

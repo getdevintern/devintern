@@ -28,6 +28,8 @@ export interface WorkerRestartPendingView {
   running: number;
   /** Epoch ms of that update. */
   updatedAt: number;
+  /** Why the restart was requested (e.g. `config change ([[teams]])`), when known. */
+  reason?: string;
 }
 
 export interface WorkerStatusView {
@@ -60,6 +62,7 @@ function restartPendingView(
     requestedAt: status.requestedAt,
     running: status.running,
     updatedAt: status.updatedAt,
+    ...(status.reason ? { reason: status.reason } : {}),
   };
 }
 

@@ -157,15 +157,20 @@ describe("WorkspaceConfigReloader", () => {
     expect(current.teams[0]?.repo).toBe("backend");
   });
 
-  test("swaps the worker section so [worker] auto_update applies live", () => {
+  test("swaps the worker section so [worker] auto_update and restart_on_config_change apply live", () => {
     const current = parseWorkspaceConfig(V1);
-    const next = parseWorkspaceConfig(`${V1}\n[worker]\nauto_update = false\n`);
+    const next = parseWorkspaceConfig(
+      `${V1}\n[worker]\nauto_update = false\nrestart_on_config_change = false\n`,
+    );
     expect(current.worker.autoUpdate).toBe(true);
+    expect(current.worker.restartOnConfigChange).toBe(true);
     expect(next.worker.autoUpdate).toBe(false);
+    expect(next.worker.restartOnConfigChange).toBe(false);
 
     applyWorkspaceConfig(current, next);
 
     expect(current.worker.autoUpdate).toBe(false);
+    expect(current.worker.restartOnConfigChange).toBe(false);
   });
 
   test("rejects [worker.schedule] edits without mutating the active config", () => {

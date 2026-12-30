@@ -511,6 +511,14 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
       intervalSeconds,
       verbose: options.verbose,
     });
+  // Idle self-update: while the daemon runs for weeks, keep a global
+  // npm/bun install current — checked at most daily, applied only when the
+  // supervisor is idle, never touching source/local installs. Opt out with
+  // [worker] auto_update = false (live-reloaded) or DEVINTERN_NO_UPDATE=1.
+  const restartHandoff = createWorkerRestartHandoff({
+    supervisor,
+    requestShutdown: () => process.kill(process.pid, "SIGTERM"),
+  });
   const reloader = startWorkerConfigReloader({
     runtime,
     config,
@@ -518,6 +526,7 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
     workspaceDir,
     multiTeam,
     sourceCount,
+    isRestartPending: () => restartHandoff.isRestartPending(),
   });
   const dashboard = await startWorkerDashboard({
     runtime,
@@ -529,14 +538,6 @@ export async function runWorkspaceWorker(options: RunWorkspaceWorkerOptions): Pr
   });
   logWorkerBanner(config, configPath, multiTeam);
 
-  // Idle self-update: while the daemon runs for weeks, keep a global
-  // npm/bun install current — checked at most daily, applied only when the
-  // supervisor is idle, never touching source/local installs. Opt out with
-  // [worker] auto_update = false (live-reloaded) or DEVINTERN_NO_UPDATE=1.
-  const restartHandoff = createWorkerRestartHandoff({
-    supervisor,
-    requestShutdown: () => process.kill(process.pid, "SIGTERM"),
-  });
   const autoUpdater = createIdleWorkerAutoUpdater({
     config,
     supervisor,

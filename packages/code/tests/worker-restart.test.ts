@@ -20,6 +20,7 @@ import {
 import { startWorkerRestartWatcher } from "../src/lib/worker/restart-watcher";
 import { createTaskSupervisor, JobNotStartedError } from "../src/lib/worker/supervisor";
 import type { TaskSupervisor } from "../src/lib/worker/supervisor";
+import { createConfigRestartScheduler } from "../src/lib/workspace/worker-config-restart";
 
 const tempDirs: string[] = [];
 
@@ -200,7 +201,10 @@ describe("createWorkerRestartHandoff", () => {
 });
 
 describe("startWorkerRestartWatcher", () => {
-  function watcherFixture(pid = 4242): {
+  function watcherFixture(
+    pid = 4242,
+    options: { intervalMs?: number } = {},
+  ): {
     dir: string;
     supervisor: TaskSupervisor;
     handoff: ReturnType<typeof createWorkerRestartHandoff>;
@@ -221,6 +225,7 @@ describe("startWorkerRestartWatcher", () => {
       workspaceDir: dir,
       pid,
       handoff,
+      ...(options.intervalMs !== undefined ? { intervalMs: options.intervalMs } : {}),
       log: () => undefined,
       warn: () => undefined,
     });
@@ -248,6 +253,22 @@ describe("startWorkerRestartWatcher", () => {
     const status = readWorkerRestartStatus(fixture.dir);
     expect(status?.state).toBe("restarting");
     expect(status?.pid).toBe(4242);
+  });
+
+  test("carries the request reason into the status for the dashboard", async () => {
+    const fixture = watcherFixture();
+    writeFileSync(
+      join(fixture.dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "req-reason",
+        pid: 4242,
+        requestedAt: Date.now(),
+        timeoutMs: 5_000,
+        reason: "config change ([[teams]])",
+      }),
+    );
+    await fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)?.reason).toBe("config change ([[teams]])");
   });
 
   test("ignores and deletes a request for another worker pid", async () => {
@@ -307,6 +328,370 @@ describe("startWorkerRestartWatcher", () => {
     });
     release();
     await job;
+  });
+
+  test("cancels an accepted wait and releases the hold when the config is reverted", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[[teams]]"])).toBe(true);
+
+    const pending = fixture.watcher.check();
+    // The watcher consumed the request (status waiting) and is holding admissions.
+    expect(readWorkerRestartRequest(fixture.dir)).toBeNull();
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("waiting");
+    expect(await rejectsAdmission(fixture.supervisor)).toBe(true);
+
+    expect(scheduler.cancelIfQueued()).toBe(true);
+    await pending;
+
+    expect(fixture.shutdowns()).toBe(0);
+    expect(fixture.handoff.isRestartPending()).toBe(false);
+    expect(readWorkerRestartStatus(fixture.dir)?.message).toBe("cancelled");
+    // Admissions reopen while the running job is untouched.
+    await fixture.supervisor.schedule({
+      id: "after-cancel",
+      source: "test",
+      repo: "backend",
+      kind: "task",
+      checkoutClass: "task_worktree",
+      run: async () => true,
+    });
+    release();
+    await job;
+  });
+
+  test("a config restart that timed out restarts the worker once it becomes idle", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 20,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+    expect(fixture.handoff.isRestartPending()).toBe(false);
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("released");
+
+    // Still busy on the next poll: the follow-up does not restart yet.
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+
+    release();
+    await job;
+    await fixture.watcher.check();
+
+    expect(fixture.shutdowns()).toBe(1);
+    expect(fixture.handoff.isRestartPending()).toBe(true);
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("restarting");
+  });
+
+  test("a later config reload keeps an armed post-timeout follow-up instead of scheduling a duplicate", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 20,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+
+    await fixture.watcher.check();
+    const timedOut = readWorkerRestartStatus(fixture.dir);
+    expect(timedOut).toMatchObject({ state: "released", retryAfterTimeout: true });
+
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(false);
+    expect(readWorkerRestartRequest(fixture.dir)).toBeNull();
+    expect(readWorkerRestartStatus(fixture.dir)).toEqual(timedOut);
+
+    release();
+    await job;
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(1);
+    expect(fixture.handoff.isRestartPending()).toBe(true);
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("restarting");
+  });
+
+  test("cancels a post-timeout config follow-up before the worker becomes idle", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 20,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+
+    await fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("released");
+    expect(scheduler.cancelIfQueued()).toBe(true);
+
+    release();
+    await job;
+    await fixture.watcher.check();
+
+    expect(fixture.shutdowns()).toBe(0);
+    expect(fixture.handoff.isRestartPending()).toBe(false);
+    expect(readWorkerRestartStatus(fixture.dir)?.message).toBe("cancelled");
+    expect(readWorkerRestartStatus(fixture.dir)?.retryAfterTimeout).toBeUndefined();
+    // With the follow-up cancelled, a later config reload arms a fresh request.
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+    expect(readWorkerRestartRequest(fixture.dir)?.retryAfterTimeout).toBe(true);
+  });
+
+  test("schedules a new config restart while a cancelled request's waiting status is stale", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+    const firstId = readWorkerRestartRequest(fixture.dir)?.id;
+
+    const pending = fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: firstId,
+      state: "waiting",
+      retryAfterTimeout: true,
+    });
+
+    expect(scheduler.cancelIfQueued()).toBe(true);
+    // The watcher has not polled yet, so its waiting status is still on disk
+    // with the cancellation marker beside it.
+    expect(readWorkerRestartStatus(fixture.dir)?.state).toBe("waiting");
+    expect(scheduler.schedule(["[dashboard]"])).toBe(true);
+    const second = readWorkerRestartRequest(fixture.dir);
+    expect(second).not.toBeNull();
+    expect(second!.id).not.toBe(firstId);
+
+    release();
+    await job;
+    await pending;
+    expect(fixture.shutdowns()).toBe(0);
+
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(1);
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: second!.id,
+      state: "restarting",
+      reason: "config change ([dashboard])",
+    });
+  });
+
+  test("a config edit during an accepted CLI --when-idle wait is queued and restarts after its timeout", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    writeFileSync(
+      join(fixture.dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "cli-request",
+        pid: 4242,
+        requestedAt: Date.now(),
+        timeoutMs: 20,
+      }),
+    );
+
+    const cliWait = fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-request",
+      state: "waiting",
+    });
+    expect(readWorkerRestartStatus(fixture.dir)?.retryAfterTimeout).toBeUndefined();
+
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[dashboard]"])).toBe(true);
+    const queued = readWorkerRestartRequest(fixture.dir);
+    expect(queued).toMatchObject({
+      pid: 4242,
+      retryAfterTimeout: true,
+      reason: "config change ([dashboard])",
+    });
+    expect(queued!.id).not.toBe("cli-request");
+
+    await cliWait;
+    expect(fixture.shutdowns()).toBe(0);
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-request",
+      state: "released",
+    });
+    // The CLI wait timed out without restarting; the config request survived.
+    expect(readWorkerRestartRequest(fixture.dir)).toEqual(queued);
+
+    release();
+    await job;
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(1);
+    expect(readWorkerRestartStatus(fixture.dir)?.id).toBe(queued!.id);
+    expect(fixture.handoff.isRestartPending()).toBe(true);
+  });
+
+  test("a config edit upgrades a queued CLI request so the restart still happens after its timeout", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    writeFileSync(
+      join(fixture.dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "cli-queued",
+        pid: 4242,
+        requestedAt: Date.now(),
+        timeoutMs: 20,
+      }),
+    );
+
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+    expect(readWorkerRestartRequest(fixture.dir)).toMatchObject({
+      id: "cli-queued",
+      pid: 4242,
+      retryAfterTimeout: true,
+      reason: "config change ([defaults].tracker)",
+    });
+
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-queued",
+      state: "released",
+      retryAfterTimeout: true,
+    });
+
+    release();
+    await job;
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(1);
+    expect(fixture.handoff.isRestartPending()).toBe(true);
+  });
+
+  test("cancelling a config upgrade of a queued CLI request restores the CLI request", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    const original = {
+      id: "cli-original",
+      pid: 4242,
+      requestedAt: Date.now(),
+      timeoutMs: 20,
+    };
+    writeFileSync(join(fixture.dir, ".worker.restart-request.json"), JSON.stringify(original));
+
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[defaults].tracker"])).toBe(true);
+    expect(readWorkerRestartRequest(fixture.dir)?.retryAfterTimeout).toBe(true);
+    expect(scheduler.cancelIfQueued()).toBe(true);
+    expect(readWorkerRestartRequest(fixture.dir)).toEqual(original);
+
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-original",
+      state: "released",
+    });
+    expect(readWorkerRestartStatus(fixture.dir)?.retryAfterTimeout).toBeUndefined();
+    release();
+    await job;
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+  });
+
+  test("cancelling a config upgrade of an accepted CLI wait leaves the CLI wait running", async () => {
+    const fixture = watcherFixture(4242, { intervalMs: 5 });
+    const { gate, release } = gatedJob();
+    const job = scheduleJob(fixture.supervisor, "slow", gate);
+    await Promise.resolve();
+    writeFileSync(
+      join(fixture.dir, ".worker.restart-request.json"),
+      JSON.stringify({
+        id: "cli-accepted",
+        pid: 4242,
+        requestedAt: Date.now(),
+        timeoutMs: 20,
+      }),
+    );
+
+    const scheduler = createConfigRestartScheduler({
+      workspaceDir: fixture.dir,
+      pid: 4242,
+      timeoutMs: 5_000,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+    expect(scheduler.schedule(["[dashboard]"])).toBe(true);
+
+    const cliWait = fixture.watcher.check();
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-accepted",
+      state: "waiting",
+      retryAfterTimeout: true,
+    });
+    expect(scheduler.cancelIfQueued()).toBe(true);
+
+    await cliWait;
+    // The CLI's own timeout still releases normally instead of being aborted.
+    expect(fixture.shutdowns()).toBe(0);
+    expect(readWorkerRestartStatus(fixture.dir)).toMatchObject({
+      id: "cli-accepted",
+      state: "released",
+    });
+    expect(readWorkerRestartStatus(fixture.dir)?.message).toBe("jobs did not finish");
+    expect(readWorkerRestartStatus(fixture.dir)?.retryAfterTimeout).toBeUndefined();
+
+    release();
+    await job;
+    await fixture.watcher.check();
+    expect(fixture.shutdowns()).toBe(0);
+    expect(fixture.handoff.isRestartPending()).toBe(false);
   });
 });
 

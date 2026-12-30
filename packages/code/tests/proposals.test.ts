@@ -488,6 +488,7 @@ describe("applying a config proposal", () => {
     expect(applied.ok).toBe(true);
     expect(store.get(id)?.result?.detail).toMatchObject({ reload: "restart_required" });
     expect(store.get(id)?.result?.summary).toContain("devintern worker restart --when-idle");
+    expect(store.get(id)?.result?.summary).toContain("restart itself when idle");
     expect(store.get(id)?.result?.summary).not.toContain("rejected");
     expect(readFileSync(configPath, "utf8")).toContain("dashboard = true");
   });
