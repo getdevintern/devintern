@@ -74,6 +74,18 @@ describe("GitHub tracker setup and the checkout's origin", () => {
     return { result, asked: asked.slice(1), logs: logs.join("\n"), written };
   }
 
+  test("a connection left for later still saves origin and checks no token", async () => {
+    const { result, asked, written } = await run({
+      origin: "acme/app",
+      github: async () => "later",
+      failures: 1,
+    });
+    expect(result?.trackerId).toBe("github");
+    expect(asked).toEqual([]);
+    expect(written).toContain("GITHUB_REPO=acme/app");
+    expect(written).not.toMatch(/^GITHUB_TOKEN=/m);
+  });
+
   test("origin is used without asking, and status labels are not asked", async () => {
     const checked: unknown[] = [];
     const { asked, logs, written } = await run({

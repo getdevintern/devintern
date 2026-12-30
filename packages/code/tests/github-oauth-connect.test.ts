@@ -1054,6 +1054,47 @@ describe("worker init with Sign in with GitHub", () => {
     expect(relay.actions).toEqual([]);
   });
 
+  test("skipping the sign-in for the GitHub tracker leaves it for later, once", async () => {
+    startServer("supported");
+    const questions: string[] = [];
+    const logged: string[] = [];
+    const run = wizardRun([], questions, logged);
+    run.trackerType = "github";
+    let attempts = 0;
+    run.deps.getUser = async () => null;
+    run.deps.signIn = async () => {
+      attempts++;
+      return null;
+    };
+
+    expect(await githubTokenStep(run)).toBe(true);
+    expect(run.connectTrackerLater).toBe(true);
+    expect(logged.join("\n")).toContain("GitHub is not connected yet; connect it after setup.");
+
+    // Left by the tracker step, the token step does not ask a second time.
+    expect(await githubTokenStep(run)).toBe(true);
+    expect(questions).toEqual(["Enter 1 or 2 [1]: "]);
+    expect(attempts).toBe(1);
+  });
+
+  test("a sign-in skipped earlier is not started again, and a token can still be chosen", async () => {
+    startServer("supported");
+    const questions: string[] = [];
+    const logged: string[] = [];
+    const run = wizardRun([""], questions, logged);
+    run.signInSkipped = true;
+    run.deps.getUser = async () => null;
+    run.deps.signIn = () => Promise.reject(new Error("must not sign in"));
+
+    expect(await githubTokenStep(run)).toBe(true);
+    expect(questions).toEqual(["Enter 1 or 2 [1]: "]);
+    const output = logged.join("\n");
+    expect(output).toContain("1. Connect it after setup (it needs the sign-in you skipped)");
+    expect(output).toContain("2. Use a token");
+    expect(output).not.toContain("1. Sign in with GitHub");
+    expect(run.connectTrackerLater).toBeUndefined();
+  });
+
   describe("a DevIntern sign-in that fails", () => {
     const choices = (logged: string[]) =>
       logged.filter((line) => line.includes("How should DevIntern connect"));

@@ -737,6 +737,12 @@ a GitHub `origin` is used without a repository or status-label question, the
 repository is asked for a local `origin` or one with issues disabled, and
 `--customize` asks both.
 
+`tests/local/worker-init-try.test.ts` also covers GitHub, Linear and Jira picked
+as the tracker with the DevIntern sign-in skipped, against a capabilities-only
+relay: exit 2, one question and one wait, a saved tracker and query, the closing
+list in order, the same steps from `worker doctor --json`, and the connection
+offered again by `worker init` and `init`.
+
 ### Worker init against tracker fakes (`worker init --non-interactive`)
 
 `tests/local/worker-init-trackers.test.ts` runs the built CLI's `devintern

@@ -25,12 +25,19 @@ export interface LinearWizardConnection {
   command: string;
 }
 
+/**
+ * How a browser connection started by the wizard ended: `skipped` means the
+ * DevIntern sign-in it needs was skipped or declined, `failed` is an error or a
+ * refused approval.
+ */
+export type WizardConnectResult = "connected" | "skipped" | "failed";
+
 /** What the wizard needs to offer and use a Linear OAuth connection. */
 export interface LinearWizardConnect {
   /** The OAuth connection the workspace already has. */
   connection: () => LinearWizardConnection | null;
   /** Run `connect linear` and wait for the approval; absent with `--no-relay`. */
-  connect?: () => Promise<boolean>;
+  connect?: () => Promise<WizardConnectResult>;
   /** Whether the relay offers Linear sign-in; only asked when `connect` is set. */
   available: () => Promise<boolean>;
   /** Teams of the connected organization. */
@@ -39,16 +46,18 @@ export interface LinearWizardConnect {
 
 /**
  * Ask how to connect Linear, and run the OAuth flow when chosen. A connect
- * that does not finish asks again, so an API key stays one answer away.
+ * that fails asks again, so an API key stays one answer away; a skipped sign-in
+ * leaves the connection for after setup.
  *
  * @returns `oauth` when the workspace has a connection (a revoked one too,
- *   since a key would not be used), else `api-key`
+ *   since a key would not be used), `later` when the sign-in was skipped, else
+ *   `api-key`
  */
 export async function chooseLinearCredential(
   linear: LinearWizardConnect,
   prompt: PromptFn,
   log: LogFn,
-): Promise<"oauth" | "api-key"> {
+): Promise<"oauth" | "api-key" | "later"> {
   const connection = linear.connection();
   if (connection) {
     const { organization, needsReauth } = connection;
@@ -81,11 +90,16 @@ export async function chooseLinearCredential(
       reject();
       continue;
     }
-    const finished = await linear.connect();
+    const result = await linear.connect();
     // The tokens can be saved even when the relay registration after them failed.
-    if (finished || linear.connection()?.needsReauth === false) {
+    if (result === "connected" || linear.connection()?.needsReauth === false) {
       void trackFunnelStep("credentials_checked", { result: "passed", tracker: "linear" });
       return "oauth";
+    }
+    if (result === "skipped") {
+      void trackFunnelStep("credentials_checked", { result: "skipped", tracker: "linear" });
+      log("   Linear is not connected yet; connect it after setup.");
+      return "later";
     }
     void trackFunnelStep("credentials_checked", { result: "failed", tracker: "linear" });
     // The relay can still refuse the start after saying it has OAuth.
@@ -112,7 +126,7 @@ export async function reauthorizeLinear(
     !connection.team &&
     (await askYesNo(io, "Authorize Linear again? [Y/n]: ", true))
   ) {
-    if (await linear.connect()) return;
+    if ((await linear.connect()) === "connected") return;
     unavailable = !(await linear.available());
   }
   io.log(
@@ -125,8 +139,8 @@ export async function reauthorizeLinear(
 }
 
 /**
- * The default team key after an OAuth connection: taken from the organization
- * when it has one team, else asked with the keys listed.
+ * The default team key without an API key: taken from the connected organization
+ * when it has one team, else asked (with the keys listed once connected).
  */
 export async function askLinearTeamKey(
   linear: LinearWizardConnect,

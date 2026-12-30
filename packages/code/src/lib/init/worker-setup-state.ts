@@ -6,22 +6,48 @@
 
 import { readStoredSession } from "@devintern/auth";
 import { shouldSkipLicenseCheck } from "@devintern/license-check";
+import { resolveGitHubAuth, resolveJiraAuth, resolveLinearAuth } from "@devintern/task-trackers";
 
 import { shellQuote } from "../account/worker-pilot";
 import { loadSupabaseConfig } from "../cli/bootstrap";
 import { resolveWorkerStatus } from "../observability/dashboard-worker-status";
+import { polledSources } from "../observability/polled-sources";
 import { hasNothingToAcquire } from "../observability/work-sources-readiness";
 import type { WorkspaceConfig } from "../workspace/config";
 import { parseEnvFile } from "../workspace/env";
 import { workspaceCodeStateDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 
 /** A part of the worker setup that is still missing. */
-export type WorkerSetupGap = "task-query" | "sign-in";
+export type WorkerSetupGap = "task-query" | "sign-in" | "tracker";
 
 const GAP_TEXT: Record<WorkerSetupGap, string> = {
   "task-query": "set the ready-tasks query",
   "sign-in": "sign in to start your 14-day Worker Pilot",
+  tracker: "connect your tracker",
 };
+
+/** Trackers the wizard can leave unconnected, and how each finds its credential. */
+const CONNECTABLE = new Map<string, (env: Record<string, string | undefined>) => unknown>([
+  ["github", resolveGitHubAuth],
+  ["jira", resolveJiraAuth],
+  ["linear", resolveLinearAuth],
+]);
+
+/**
+ * Whether the workspace tracker was left for after setup and still has no
+ * credential, not even a revoked one. `[[teams]]` connect one by one with
+ * `worker connect`, so the wizard has nothing to offer them.
+ */
+function trackerNotConnected(
+  config: WorkspaceConfig,
+  workspaceDir: string,
+  processEnv: Record<string, string | undefined>,
+): boolean {
+  return polledSources(config, workspaceDir, processEnv).some((source) => {
+    const resolveAuth = source.team ? undefined : CONNECTABLE.get(source.tracker);
+    return resolveAuth !== undefined && !resolveAuth(source.env);
+  });
+}
 
 /** A sign-in is stored for the worker; whether it is still accepted is `worker doctor`'s question. */
 async function hasStoredSignIn(workspaceDir: string): Promise<boolean> {
@@ -51,6 +77,7 @@ export async function workerSetupGaps(
     return [
       ...(hasNothingToAcquire(config) ? (["task-query"] as const) : []),
       ...(entitled ? [] : (["sign-in"] as const)),
+      ...(trackerNotConnected(config, workspaceDir, processEnv) ? (["tracker"] as const) : []),
     ];
   } catch {
     return [];

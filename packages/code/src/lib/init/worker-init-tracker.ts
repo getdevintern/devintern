@@ -31,6 +31,7 @@ import { chooseLinearCredential, reauthorizeLinear } from "./linear-credential-p
 import type { LinearWizardConnect } from "./linear-credential-prompt";
 import { askJiraCredential, reauthorizeJira } from "./jira-credential-prompt";
 import type { JiraWizardConnect } from "./jira-credential-prompt";
+import { saveTrackerUpdates } from "./tracker-env-update";
 import { TRACKER_SETUP } from "./scaffold";
 import { jiraWizardConnect } from "./worker-init-jira";
 import { githubWizardConnect } from "./worker-init-github-signin";
@@ -183,7 +184,16 @@ async function ensureJiraCredential(
   const saved = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, "utf8")) : {};
   const values: Record<string, string> = {};
   if (saved.JIRA_BASE_URL) values.JIRA_BASE_URL = saved.JIRA_BASE_URL;
-  if (await askJiraCredential(jira, io, TRACKER_SETUP.jira!, values)) return;
+  if (await askJiraCredential(jira, io, TRACKER_SETUP.jira!, values)) {
+    if (Object.keys(values).length === 0) return;
+    const original = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
+    const settings = { envPath, log: io.log };
+    Object.assign(
+      process.env,
+      await saveTrackerUpdates(settings, original, values, { ...saved, ...values }),
+    );
+    return;
+  }
   const updated = await updateTrackerCredentials({
     trackerId: "jira",
     envPath,
@@ -215,7 +225,7 @@ async function ensureLinearCredential(
   }
   const auth = resolveLinearAuth(authEnv(dirname(envPath)));
   if (auth && !(auth.kind === "oauth" && auth.credential.needsReauth)) return;
-  if ((await chooseLinearCredential(linear, io.prompt, io.log)) === "oauth") return;
+  if ((await chooseLinearCredential(linear, io.prompt, io.log)) !== "api-key") return;
   const values = await updateTrackerCredentials({
     trackerId: "linear",
     envPath,

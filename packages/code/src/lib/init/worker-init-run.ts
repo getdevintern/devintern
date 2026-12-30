@@ -308,6 +308,16 @@ export interface PromptRun {
    * do not ask on their own. It does not say which; `signInOnce` returns that.
    */
   signInDeclined?: boolean;
+  /**
+   * The user skipped or declined a sign-in in this run (a failed one does not
+   * count): nothing offers it again, not even a step that needs it.
+   */
+  signInSkipped?: boolean;
+  /**
+   * The tracker has no credential because the sign-in to connect it was skipped:
+   * later steps save their answers without using the tracker.
+   */
+  connectTrackerLater?: boolean;
   /** Set by the host step when it ran. */
   host?: HostReport;
   /** The signed-in user, once the sign-in step found or created a session. */

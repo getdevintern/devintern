@@ -20,6 +20,7 @@ import {
   workspaceEnvPath,
 } from "../workspace/paths";
 import { workerAuthSessionPath } from "./worker-init-activation";
+import type { WizardConnectResult } from "./linear-credential-prompt";
 import { ensureSignedIn } from "./worker-init-linear";
 import type { PromptRun } from "./worker-init-run";
 import type { GitHubCredentialChoice, GitHubWizardConnect } from "./github-credential-prompt";
@@ -35,7 +36,7 @@ async function signIn(
   run: PromptRun,
   workspaceDir: string,
   relayUrl: string,
-): Promise<"connected" | "skipped" | "failed"> {
+): Promise<WizardConnectResult> {
   ensureWorkspaceCodeState(workspaceDir);
   const devInternSignIn = await ensureSignedIn(run, workspaceDir, "GitHub", {
     alreadyAsked: true,
@@ -67,12 +68,14 @@ async function signIn(
 
 /**
  * Ask how to connect GitHub and run the sign-in when chosen. A sign-in that
- * fails asks again, so a token stays one answer away. A skipped or declined
- * DevIntern sign-in leaves GitHub for later when `optional` (pull requests
- * only), and asks again otherwise.
+ * fails asks again, so a token stays one answer away. A skipped DevIntern
+ * sign-in leaves GitHub for later; one skipped earlier in this run is replaced
+ * by "after setup" in the menu.
  *
+ * @param optional - GitHub is only for pull requests, not the tracker
  * @returns `oauth` when the workspace now signs in with GitHub, else how to ask
- *   for a token: `paste` while a revoked sign-in is stored, otherwise `token`
+ *   for a token: `paste` while a revoked sign-in is stored, otherwise `token`;
+ *   `later` when the sign-in was skipped
  */
 async function chooseGitHubCredential(
   run: PromptRun,
@@ -102,8 +105,12 @@ async function chooseGitHubCredential(
   const reject = createPromptAttempts("GitHub connection");
   for (;;) {
     run.log("\nHow should DevIntern connect to GitHub?");
-    run.log("   1. Sign in with GitHub (recommended; pull requests will appear as your account,");
-    run.log("      marked “with DevIntern AI”)");
+    if (run.signInSkipped) {
+      run.log("   1. Connect it after setup (it needs the sign-in you skipped)");
+    } else {
+      run.log("   1. Sign in with GitHub (recommended; pull requests will appear as your account,");
+      run.log("      marked “with DevIntern AI”)");
+    }
     run.log(
       token === "paste"
         ? "   2. Use a token (paste one)"
@@ -118,8 +125,13 @@ async function chooseGitHubCredential(
     }
     const result = await signIn(run, workspaceDir, relayUrl);
     if (result === "connected") return "oauth";
-    if (result === "skipped" && optional) {
-      run.log("   GitHub is not connected yet; connect it later to open pull requests.");
+    if (result === "skipped") {
+      if (!optional) run.connectTrackerLater = true;
+      run.log(
+        optional
+          ? "   GitHub is not connected yet; connect it later to open pull requests."
+          : "   GitHub is not connected yet; connect it after setup.",
+      );
       return "later";
     }
     run.log("   GitHub is not connected yet.");

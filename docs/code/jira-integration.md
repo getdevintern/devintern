@@ -26,7 +26,7 @@ Files attached to the issue or embedded in its text are downloaded for the agent
 
 OAuth signs DevIntern in to Jira through the [relay](./relay.md), so the worker needs no `JIRA_EMAIL` or `JIRA_API_TOKEN`. It needs a relay with Jira sign-in; otherwise use an [API token](#use-an-api-token).
 
-`devintern worker init` offers this first when you pick Jira: choose **Connect with Atlassian**. Without a terminal, `devintern worker init --non-interactive --tracker jira` with no token variables saves the setup and returns a `jira_authorize` next step (see [Worker setup](./worker-setup.md)).
+`devintern worker init` offers this first when you pick Jira: choose **Connect with Atlassian**. If you skip the sign-in, setup is saved without Jira: the closing list names `devintern worker connect jira`, and running `devintern worker init` again offers the connection again. Without a terminal, `devintern worker init --non-interactive --tracker jira` with no token variables saves the setup and returns a `jira_authorize` next step (see [Worker setup](./worker-setup.md)).
 
 To connect an existing worker, after `devintern worker login`:
 

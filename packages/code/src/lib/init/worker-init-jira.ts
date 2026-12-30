@@ -19,6 +19,7 @@ import {
   workspaceEnvPath,
 } from "../workspace/paths";
 import type { JiraWizardConnect, JiraWizardConnection } from "./jira-credential-prompt";
+import type { WizardConnectResult } from "./linear-credential-prompt";
 import { ensureSignedIn } from "./worker-init-linear";
 import { workerAuthSessionPath } from "./worker-init-activation";
 import type { PromptRun } from "./worker-init-run";
@@ -45,9 +46,13 @@ async function connectJira(
   workspaceDir: string,
   relayUrl: string,
   site: string | undefined,
-): Promise<boolean> {
+): Promise<WizardConnectResult> {
   ensureWorkspaceCodeState(workspaceDir);
-  if ((await ensureSignedIn(run, workspaceDir, "Jira")) !== "signed_in") return false;
+  const signIn = await ensureSignedIn(run, workspaceDir, "Jira");
+  if (signIn !== "signed_in") {
+    if (signIn === "skipped") run.connectTrackerLater = true;
+    return signIn;
+  }
   const runConnect = run.deps.runRelayConnect ?? connectRelayTarget;
   try {
     const code = await run.guard(
@@ -74,11 +79,11 @@ async function connectJira(
         },
       }),
     );
-    return code === 0;
+    return code === 0 ? "connected" : "failed";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     run.log(`❌ Jira connect failed: ${(error as Error).message}`);
-    return false;
+    return "failed";
   }
 }
 

@@ -13,6 +13,7 @@ import type { LogFn, PromptFn } from "@devintern/task-trackers";
 import { isJiraCloudSite } from "../relay/jira-fallback";
 import { JIRA_OAUTH_UNAVAILABLE } from "../relay/jira-oauth-availability";
 import { trackFunnelStep } from "../observability/analytics";
+import type { WizardConnectResult } from "./linear-credential-prompt";
 import type { EnvPromptStep } from "./scaffold";
 import { askYesNo } from "./worker-init-policy";
 
@@ -34,24 +35,26 @@ export interface JiraWizardConnect {
   /** The OAuth connection the workspace already has. */
   connection: () => JiraWizardConnection | null;
   /** Run `connect jira` for `site` and wait for the approval; absent with `--no-relay`. */
-  connect?: (site?: string) => Promise<boolean>;
+  connect?: (site?: string) => Promise<WizardConnectResult>;
   /** Whether the relay offers Jira sign-in; only asked when `connect` is set. */
   available: () => Promise<boolean>;
 }
 
 /**
  * Ask how to connect Jira, and run the OAuth flow when chosen. A connect that
- * does not finish asks again, so an API token stays one answer away.
+ * fails asks again, so an API token stays one answer away; a skipped sign-in
+ * leaves the connection for after setup.
  *
  * @param site - The Jira URL the person gave; empty when unknown
  * @returns `oauth` when the workspace has a connection (a revoked one too,
- *   since a token would not be used), else `api-token`
+ *   since a token would not be used), `later` when the sign-in was skipped,
+ *   else `api-token`
  */
 export async function chooseJiraCredential(
   jira: JiraWizardConnect,
   io: { prompt: PromptFn; log: LogFn },
   site: string,
-): Promise<"oauth" | "api-token"> {
+): Promise<"oauth" | "api-token" | "later"> {
   const { prompt, log } = io;
   const connection = jira.connection();
   if (connection) {
@@ -91,11 +94,16 @@ export async function chooseJiraCredential(
       reject();
       continue;
     }
-    const finished = await jira.connect(site || undefined);
+    const result = await jira.connect(site || undefined);
     // The tokens can be saved even when the relay registration after them failed.
-    if (finished || jira.connection()?.needsReauth === false) {
+    if (result === "connected" || jira.connection()?.needsReauth === false) {
       void trackFunnelStep("credentials_checked", { result: "passed", tracker: "jira" });
       return "oauth";
+    }
+    if (result === "skipped") {
+      void trackFunnelStep("credentials_checked", { result: "skipped", tracker: "jira" });
+      log("   Jira is not connected yet; connect it after setup.");
+      return "later";
     }
     void trackFunnelStep("credentials_checked", { result: "failed", tracker: "jira" });
     // The relay can still refuse the start after saying it has OAuth.
@@ -122,7 +130,7 @@ export async function reauthorizeJira(
     !connection.team &&
     (await askYesNo(io, "Authorize Jira again? [Y/n]: ", true))
   ) {
-    if (await jira.connect(connection.siteUrl)) return;
+    if ((await jira.connect(connection.siteUrl)) === "connected") return;
     unavailable = !(await jira.available());
   }
   io.log(
@@ -138,10 +146,12 @@ export async function reauthorizeJira(
  * The Jira part of the credential step: ask the site URL (it decides whether
  * OAuth can be offered), then the way to connect. With OAuth the site comes from the
  * authorization, so no URL, email or token is saved; only the default project
- * key is asked.
+ * key is asked. When the connection is left for later the URL is kept, so the
+ * next run can offer it.
  *
- * @param values - Receives the answers; `JIRA_BASE_URL` stays set for an API token
- * @returns true when OAuth is connected and nothing else needs asking; false
+ * @param values - Receives the answers. `JIRA_BASE_URL` already set is the Enter
+ *   default; it stays set unless OAuth is connected
+ * @returns true when OAuth is connected or left for later and nothing else needs asking; false
  *   when the remaining API-token questions should be asked
  */
 export async function askJiraCredential(
@@ -154,15 +164,22 @@ export async function askJiraCredential(
   // A stored connection already knows its site.
   if (!jira.connection()) {
     await promptSteps(
-      steps.filter((step) => step.key === "JIRA_BASE_URL"),
+      steps
+        .filter((step) => step.key === "JIRA_BASE_URL")
+        .map((step) =>
+          values.JIRA_BASE_URL
+            ? { ...step, defaultValue: values.JIRA_BASE_URL, defaultInBrackets: true }
+            : step,
+        ),
       prompt,
       log,
       values,
       promptSecret,
     );
   }
-  if ((await chooseJiraCredential(jira, io, values.JIRA_BASE_URL ?? "")) !== "oauth") return false;
-  delete values.JIRA_BASE_URL;
+  const choice = await chooseJiraCredential(jira, io, values.JIRA_BASE_URL ?? "");
+  if (choice === "api-token") return false;
+  if (choice === "oauth") delete values.JIRA_BASE_URL;
   await promptSteps(
     steps.filter((step) => step.key === "JIRA_DEFAULT_PROJECT_KEY"),
     prompt,

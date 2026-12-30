@@ -78,6 +78,20 @@ describe("blocking step order", () => {
     ]);
   });
 
+  test("wizard blockers: a tracker's command comes first, its token in brackets", () => {
+    const command = "devintern worker connect linear --team a";
+    const linear: ReadinessCheck = {
+      id: "credentials",
+      label: "Tracker credentials",
+      status: "action",
+      hint: `Run \`${command}\` (a Linear workspace admin approves), or set LINEAR_API_KEY in /ws/.env`,
+      nextStep: linearReauthorizeStep(),
+    };
+    expect(readinessBlockers([linear], undefined)[0].text).toBe(
+      `Connect Linear: \`${command}\` (or set LINEAR_API_KEY in /ws/.env)`,
+    );
+  });
+
   test("wizard blockers: failures keep their check label and stay apart from the steps", () => {
     const failed: ReadinessCheck = {
       id: "config",

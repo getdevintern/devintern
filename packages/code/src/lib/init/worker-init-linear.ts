@@ -24,7 +24,11 @@ import {
   workspaceConfigPath,
   workspaceEnvPath,
 } from "../workspace/paths";
-import type { LinearWizardConnect, LinearWizardConnection } from "./linear-credential-prompt";
+import type {
+  LinearWizardConnect,
+  LinearWizardConnection,
+  WizardConnectResult,
+} from "./linear-credential-prompt";
 import { currentUser, signInOnce, workerAuthSessionPath } from "./worker-init-activation";
 import type { SignInResult } from "./worker-init-activation";
 import { askYesNo } from "./worker-init-policy";
@@ -50,7 +54,10 @@ async function connectedTeams(workspaceDir: string): Promise<LinearTeam[]> {
   return auth ? new LinearClient(auth.clientAuth).getTeams() : [];
 }
 
-/** The relay needs the DevIntern session; ask for it when there is none. */
+/**
+ * The relay needs the DevIntern session; ask for it when there is none. A
+ * sign-in already skipped in this run is not asked for again.
+ */
 export async function ensureSignedIn(
   run: PromptRun,
   workspaceDir: string,
@@ -62,10 +69,12 @@ export async function ensureSignedIn(
     run.user = signedIn;
     return "signed_in";
   }
+  if (run.signInSkipped) return "skipped";
   run.log(`   Connecting ${tracker} goes through the DevIntern relay, which needs your sign-in.`);
   // `alreadyAsked`: the caller's own question (a chosen "Sign in") was the consent.
   if (!options.alreadyAsked && !(await askYesNo(run, "Sign in with GitHub now? [Y/n]: ", true))) {
     run.signInDeclined = true;
+    run.signInSkipped = true;
     return "skipped";
   }
   return signInOnce(run, workspaceDir);
@@ -76,9 +85,13 @@ async function connectLinear(
   run: PromptRun,
   workspaceDir: string,
   relayUrl: string,
-): Promise<boolean> {
+): Promise<WizardConnectResult> {
   ensureWorkspaceCodeState(workspaceDir);
-  if ((await ensureSignedIn(run, workspaceDir)) !== "signed_in") return false;
+  const signIn = await ensureSignedIn(run, workspaceDir);
+  if (signIn !== "signed_in") {
+    if (signIn === "skipped") run.connectTrackerLater = true;
+    return signIn;
+  }
   const runConnect = run.deps.runRelayConnect ?? connectRelayTarget;
   try {
     const code = await run.guard(
@@ -96,11 +109,11 @@ async function connectLinear(
         },
       }),
     );
-    return code === 0;
+    return code === 0 ? "connected" : "failed";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     run.log(`❌ Linear connect failed: ${(error as Error).message}`);
-    return false;
+    return "failed";
   }
 }
 
