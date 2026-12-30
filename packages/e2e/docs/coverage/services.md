@@ -390,6 +390,31 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: A live Datadog account: the 429 and its headers are modeled from Datadog's documentation and cannot detect drift. `X-RateLimit-Reset` without `Retry-After`, and a details read that fails another way (the issue then runs without its stack trace), are not driven here.
 - Last reviewed: 2026-12-29
 
+### `LICENSE_KEY` check when a license server accepts a request and never answers (gap `e2e-services-license-key-server-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-license-key.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built CLI, real 15 s limit. Polar sends headers and part of the body, then stalls: devintern.com grants the key, the task runs, and each service was asked once, in that order. Polar and devintern.com both never answer: a cached entitlement 71 hours old runs the task, stderr names both timeouts and the cached date, and the cache file is unchanged.
+- Missing: devintern.com stalling halfway through its body; both stalling with no cache or an expired one (the denial); the signed-in Worker Pilot activation (`POST /api/license/trial`) stalling; the live services and a real stalling proxy or firewall.
+- Last reviewed: 2026-12-30
+
+### Signed-in worker when the entitlement check never answers (gap `e2e-services-signed-in-entitlement-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built worker. `GET /api/license/check` never answers: the daemon and the task subprocess each try three times, then run the queued task on a cached paid entitlement 71 hours old, which stays unchanged. `helpers/request-timeout-preload.cjs` shortens each 15 s limit to 2 s.
+- Missing: the real 15 s per attempt (unit-tested only); a stall halfway through the body; a stall with no cache or an expired one; the hourly access check of a running worker stalling; live devintern.com.
+- Last reviewed: 2026-12-30
+
+### Session refresh when the sign-in server never answers (gap `e2e-services-session-refresh-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built CLI, real 15 s limit. An automated task run with an expired access token and a stalling refresh route exits 77, reports that the sign-in server could not be reached, does not ask to sign in, and keeps the stored session file unchanged. With the server answering again, the same refresh token buys a new session and the task runs.
+- Missing: `worker start` during the stall (it is meant to stay up and check again every 5 minutes, so it does not exit); a stalling `GET /auth/v1/user` with an unexpired token; live Supabase.
+- Observed (unconfirmed intent): `devintern whoami` during the same stall prints "Not signed in. Run `devintern login`." although the session is kept (seen in a manual probe; not asserted). `runWhoamiCommand` uses `getAuthenticatedUser`, which returns `null` both for signed out and for an unreachable sign-in server.
+- Last reviewed: 2026-12-30
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -595,3 +620,10 @@ Priority numbers are the global ranking from the
 - How: `helpers/datadog-monitor-worker.ts` (shared with `worker-datadog-monitor.test.ts`) puts one Datadog monitor on `helpers/github-offline-worker.ts`. `providers/fake-datadog.ts` can hold only the details route (`holdDetails`/`releaseDetails`) or fail it (`detailsFailure`), and `requestTimes` records the arrival of every request, which proves the quiet retry window. Claims and source status are read from the workspace database read-only. The fakes are modeled from the providers' documentation and cannot detect drift; live behavior is unproven.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 tests/local/worker-error-monitor-details.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 20 s for both tests.
+
+### Stalled license and sign-in servers
+
+- Proves: the three "never answers" rows above. The tests are in `tests/local/services-license-key.test.ts` and `tests/local/services-signed-in-entitlement.test.ts`.
+- How: a `stall` answer in `providers/fake-license.ts` and `stallRefresh` in `providers/fake-supabase-auth.ts` log the request on arrival, turn off Bun's idle timeout for it, and hold it until the fake closes. `helpers/request-timeout-preload.cjs` is used by the signed-in entitlement case only.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 tests/local/<file>` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the files skip. `git` on `PATH`. No network or account. The four stall tests add about 2 minutes.

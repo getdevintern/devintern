@@ -14,7 +14,8 @@
  * while the other answers; both write to one request log, which keeps the order
  * they were asked in. The listeners bind `127.0.0.1:0` and never make outbound
  * requests. The license key travels in the request body: the log keeps only
- * whether it was the expected key, never the key or any header value. The same
+ * whether it was the expected key, never the key or any header value. A `stall`
+ * answer keeps the request open until {@link FakeLicenseServer.close}. The same
  * holds for the session token: the log keeps only whether the bearer matched.
  */
 
@@ -32,7 +33,17 @@ const TRIAL_PATH = "/api/license/trial";
 
 export type LicenseService = "polar" | "website";
 
+/**
+ * No complete answer until `close()`: nothing at all, or with `afterHeaders`
+ * the headers of a 200 and the start of its body.
+ */
+export interface StallAnswer {
+  kind: "stall";
+  afterHeaders?: boolean;
+}
+
 export type LicenseAnswer =
+  | StallAnswer
   /** The key is granted for `benefitId`. */
   | { kind: "granted"; benefitId: string }
   /** The service knows the key and says it no longer grants anything. */
@@ -46,6 +57,7 @@ export type LicenseAnswer =
 
 /** How `/api/license/check` answers a request carrying the accepted session token. */
 export type EntitlementAnswer =
+  | StallAnswer
   /** 200 with this JSON body (`entitled`, `source`, `trial`, `reason`, …). */
   | { kind: "verdict"; body: Record<string, unknown> }
   /** 401: the session is rejected although the token is the accepted one. */
@@ -64,6 +76,7 @@ export interface LicenseRequest {
   service: LicenseService;
   method: string;
   path: string;
+  /** 0 for a stalled request. */
   status: number;
   /**
    * The body carried the expected key (and, for Polar, the organization id). For
@@ -103,7 +116,7 @@ export interface FakeLicenseServer {
   close(): Promise<void>;
 }
 
-function verdict(service: LicenseService, answer: LicenseAnswer): Response {
+function verdict(service: LicenseService, answer: Exclude<LicenseAnswer, StallAnswer>): Response {
   if (answer.kind === "error") {
     return Response.json({ detail: "Fake outage" }, { status: answer.status });
   }
@@ -123,9 +136,41 @@ function verdict(service: LicenseService, answer: LicenseAnswer): Response {
   );
 }
 
+/** Responses held open by a `stall` answer; `release` ends them all. */
+function stalls() {
+  const held = new Set<() => void>();
+  return {
+    hold({ afterHeaders }: StallAnswer): Response | Promise<Response> {
+      if (!afterHeaders) {
+        return new Promise((resolve) => {
+          held.add(() => resolve(new Response(null, { status: 503 })));
+        });
+      }
+      const body = new ReadableStream<string | Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"status":'));
+          held.add(() => {
+            try {
+              controller.close();
+            } catch {
+              // The client already gave up, which closed the stream.
+            }
+          });
+        },
+      });
+      return new Response(body, { headers: { "Content-Type": "application/json" } });
+    },
+    release(): void {
+      for (const release of held) release();
+      held.clear();
+    },
+  };
+}
+
 /** Start both fake services; every request must carry `expectedKey`. */
 export async function startFakeLicenseServer(expectedKey: string): Promise<FakeLicenseServer> {
   const log: LicenseRequest[] = [];
+  const stalled = stalls();
   const answers: Record<LicenseService, LicenseAnswer> = {
     polar: { kind: "not-found" },
     website: { kind: "not-found" },
@@ -133,7 +178,7 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
 
   let session: { accessToken: string; answer: EntitlementAnswer } | undefined;
 
-  const handleCheck = (request: Request, url: URL): Response => {
+  const handleCheck = (request: Request, url: URL): Response | Promise<Response> => {
     const trial = url.searchParams.get("trial");
     const publicRepos = url.searchParams.get("publicRepos");
     const expectedQuery =
@@ -146,12 +191,16 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       session !== undefined &&
       request.headers.get("authorization") === `Bearer ${session.accessToken}`;
     let response: Response;
+    let stall: StallAnswer | undefined;
     if (!expectedQuery) {
       response = Response.json({ reason: "Unexpected request" }, { status: 422 });
     } else if (!authorized || session!.answer.kind === "unauthorized") {
       response = Response.json({ reason: "Invalid session" }, { status: 401 });
     } else if (session!.answer.kind === "error") {
       response = Response.json({ detail: "Fake outage" }, { status: session!.answer.status });
+    } else if (session!.answer.kind === "stall") {
+      stall = session!.answer;
+      response = Response.error();
     } else {
       response = Response.json(session!.answer.body);
     }
@@ -159,12 +208,12 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       service: "website",
       method: request.method,
       path: url.pathname,
-      status: response.status,
+      status: stall ? 0 : response.status,
       wellFormed: expectedQuery && authorized,
       trial: trial === "1",
       publicRepos: publicRepos === "1",
     });
-    return response;
+    return stall ? stalled.hold(stall) : response;
   };
 
   let trialRoute: { answer: TrialAnswer; onRequest?: () => void } | undefined;
@@ -222,16 +271,30 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       routed &&
       body?.key === expectedKey &&
       (service !== "polar" || body.organization_id === ORGANIZATION_ID);
+    const answer = answers[service];
+    if (wellFormed && answer.kind === "stall") {
+      log.push({ service, method: request.method, path, status: 0, wellFormed });
+      return stalled.hold(answer);
+    }
     // A malformed request must not read as a verdict about the key.
-    const response = wellFormed
-      ? verdict(service, answers[service])
-      : Response.json({ detail: "Unexpected request" }, { status: 422 });
+    const response =
+      wellFormed && answer.kind !== "stall"
+        ? verdict(service, answer)
+        : Response.json({ detail: "Unexpected request" }, { status: 422 });
     log.push({ service, method: request.method, path, status: response.status, wellFormed });
     return response;
   };
 
   const listen = (service: LicenseService, port: number) =>
-    Bun.serve({ hostname: "127.0.0.1", port, fetch: (request) => handle(service, request) });
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port,
+      fetch: (request, server) => {
+        // Bun would otherwise drop a held request after 10 idle seconds.
+        server.timeout(request, 0);
+        return handle(service, request);
+      },
+    });
 
   const servers: Record<LicenseService, ReturnType<typeof listen> | undefined> = {
     polar: listen("polar", 0),
@@ -267,6 +330,7 @@ export async function startFakeLicenseServer(expectedKey: string): Promise<FakeL
       log.length = 0;
     },
     close: async () => {
+      stalled.release();
       await Promise.all([stop("polar"), stop("website")]);
     },
   };
