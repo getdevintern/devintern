@@ -1,5 +1,6 @@
 /** What the error-monitor targets of `devintern worker connect` (Sentry, Datadog) share. */
 
+import { OTHER_LOGIN_METHODS } from "../account/worker-pilot";
 import { Utils } from "../utils";
 import type { WorkspaceConfig } from "../workspace/config";
 import type { ParsedConnectArgs, WorkerConnectCommandDeps } from "./worker-connect";
@@ -43,4 +44,26 @@ export function failMonitorConnect(
     ...(missing ? { missing } : {}),
   });
   return 1;
+}
+
+/** Say that the run needs a DevIntern sign-in, record its `--json` step, and return exit code 2. */
+export function requireMonitorSignIn(
+  context: MonitorConnectContext,
+  failure: { error: string; message: string },
+): number {
+  console.error(`❌ ${failure.message}`);
+  context.deps.sink?.docs.push({
+    target: context.parsed.target,
+    result: "action_required",
+    code: "not_signed_in",
+    error: failure.error,
+    nextSteps: [
+      {
+        id: "sign-in",
+        message: `Sign in first, then run connect again. Other methods: ${OTHER_LOGIN_METHODS}`,
+        command: `devintern worker login${context.workspaceSuffix} github --no-wait --json`,
+      },
+    ],
+  });
+  return 2;
 }
