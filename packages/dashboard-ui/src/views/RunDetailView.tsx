@@ -55,6 +55,7 @@ import {
 import { RunHeading } from "./run-detail/RunHeading";
 import { ICON_TONES, PANEL_ICONS, PANEL_TONES } from "./run-detail/panel-tones";
 import { Timeline } from "./run-detail/Timeline";
+import { TrialDiffSection, TrialNotice, TrialReport } from "./run-detail/TrialResult";
 import { useRunTask } from "./run-detail/useRunTask";
 // oxlint-disable-next-line import/no-unassigned-import -- view styles
 import "./run-detail.css";
@@ -156,6 +157,7 @@ function OutcomePanel({
         <RetryConfirm
           taskKey={run.taskKey}
           kind={data.retry.kind}
+          trial={run.trial}
           newerAttempt={newer}
           busy={posting}
           onCancel={() => setConfirming(false)}
@@ -485,7 +487,7 @@ function useRetry(data: RunDetailResponse | null | undefined, refresh: () => voi
             baselineAuditId,
             kind: triggered ? "success" : "error",
             message: triggered
-              ? `Automation re-run triggered. A fresh run will appear in the run list shortly.`
+              ? `${data.run.trial ? "Trial" : "Automation re-run"} triggered. A fresh run will appear in the run list shortly.`
               : "Could not trigger the automation re-run.",
           });
         } else if (data.retry.kind === "injected") {
@@ -596,7 +598,9 @@ export function RunHeader({
             >
               <RefreshCcw />
               {data.retry.kind === "automation"
-                ? "Re-run automation"
+                ? run.trial
+                  ? "Try again"
+                  : "Re-run automation"
                 : data.retry.kind === "injected"
                   ? "Re-queue task"
                   : "Retry this run"}
@@ -689,6 +693,8 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
             onResumed={refresh}
           />
 
+          <TrialNotice data={data} onChanged={refresh} />
+
           <div className="rd-grid" data-report={report ? "" : undefined}>
             <div className="rd-main-area min-w-0 space-y-6">
               {report ? (
@@ -697,7 +703,14 @@ export function RunDetailView({ runId }: { runId: number; onBack?: () => void })
                   leadsHeadline={reportLeadsHeadline(run, report)}
                   showsHeadline={!headlineReason(run)}
                 />
-              ) : null}
+              ) : (
+                <TrialReport data={data}>
+                  {(stored) => (
+                    <ResultSection report={stored} leadsHeadline={false} showsHeadline={false} />
+                  )}
+                </TrialReport>
+              )}
+              <TrialDiffSection data={data} />
               <SuggestionsSection run={run} suggestions={data.suggestions} onChanged={refresh} />
               <SpawnedWorkSection spawned={data.lineage?.spawned} />
               <Timeline

@@ -158,6 +158,18 @@ describe("the list", () => {
     },
   );
 
+  test.each([
+    ["in_progress", "Trial running"],
+    ["succeeded", "Latest trial"],
+    ["failed", "Latest trial (did not finish)"],
+  ] as const)("links to the latest trial (%s)", async (status, label) => {
+    const latestTrial = { runId: 12, status, startedAt: NOW - 7_200_000 };
+    const h = await mount(report({ opportunities: [opportunity({ latestTrial })] }));
+    const link = row(h)?.querySelector('a[href="#/runs/12"]');
+    expect(link?.textContent).toBe(label);
+    expect(link?.parentElement?.textContent).toContain("2h ago");
+  });
+
   test("an unknown kind of action gets no Add button", async () => {
     const h = await mount(
       report({ opportunities: [opportunity({ action: { kind: "trial_run", packId: "x" } })] }),
@@ -167,11 +179,11 @@ describe("the list", () => {
 });
 
 describe("access", () => {
-  test("adding and discussing need admin, dismissing needs act", async () => {
+  test("adding and discussing need admin, trying and dismissing need act", async () => {
     const answer = report({ opportunities: [opportunity()] });
     expect(labels(await mount(answer))).toEqual(["Add automation", "Discuss", "Dismiss"]);
     await page.close();
-    expect(labels(await mount(answer, { me: remote("act") }))).toEqual(["Dismiss"]);
+    expect(labels(await mount(answer, { me: remote("act") }))).toEqual(["Try it once", "Dismiss"]);
     await page.close();
     expect(labels(await mount(answer, { me: remote("read") }))).toEqual([]);
   });

@@ -29,7 +29,13 @@
   width: clamp(16rem, 26cqi, 26rem);
 }
 .auto-col-action {
-  width: 8.5rem;
+  width: 14.5rem;
+}
+.auto-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
 }
 /* A raw cron list ("0,10,20,30,40,50") has no space to wrap at. */
 .auto-cell-schedule {
@@ -37,11 +43,11 @@
 }
 
 /*
- * Stack rows into cards when the other columns (43.5rem at their narrowest)
+ * Stack rows into cards when the other columns (49.5rem at their narrowest)
  * would leave the name too little room to read: a phone, a tablet, or a small
  * laptop with the sidebar open.
  */
-@container (max-width: 56rem) {
+@container (max-width: 62rem) {
   .auto-table thead {
     display: none;
   }
@@ -89,6 +95,10 @@
   .auto-cell-action {
     grid-area: action;
     text-align: right;
+  }
+  .auto-actions {
+    flex-direction: column;
+    align-items: flex-end;
   }
 }
 

@@ -13,20 +13,20 @@ import { existsSync, readFileSync } from "fs";
 import { z } from "zod";
 
 import { packRepositories, storeOpportunities } from "../advisor/opportunities";
-import { installedPackId, readPackWorkspace } from "../advisor/pack-opportunities";
+import { hasPack, installedPackId, readPackWorkspace } from "../advisor/pack-opportunities";
 import { validateCatalog } from "../automation/catalog";
 import type { CatalogPack, CatalogSchedule } from "../automation/catalog";
-import { nextScheduleOccurrence, parseCronOrIntervalSchedule } from "../automation/config";
 import { freePackAutomationId, installCatalogPack, packPromptText } from "../automation/install";
 import { acquireWorkspaceInitLock } from "../init/worker-init-fs";
 import type { ReloadOutcome } from "../proposals/apply-config";
 import { workspaceConfigPath } from "../workspace/paths";
+import type { RunRecord } from "../state/run-types";
+import { trialsUnavailable } from "./dashboard-automation-trial";
 import { followUp, INVALID_CONFIG_MESSAGE, reportConfigChange } from "./dashboard-config-change";
 import type { DashboardData } from "./dashboard-data";
 import { badRequest, conflict } from "./dashboard-responses";
 import type { ApiResponse } from "./dashboard-responses";
-
-const MAX_SCHEDULE_CHARS = 200;
+import { MAX_SCHEDULE_CHARS, parsePackSchedule } from "./pack-schedule";
 
 /** One pack of `GET /api/automation-packs`. */
 export interface AutomationPackView {
@@ -44,6 +44,15 @@ export interface AutomationPacksResponse {
   packs: AutomationPackView[];
   /** Repositories the worker runs automations in; null when `workspace.toml` cannot be read. */
   repos: { name: string; requires?: string[] }[] | null;
+  /** Why this dashboard cannot start a trial; absent when it can. */
+  trialsUnavailable?: string;
+}
+
+/** `addPack` of a trial's run detail: what `POST /api/automations` takes to add what was tried. */
+export interface TriedPack {
+  packId: string;
+  repo: string;
+  schedule: string;
 }
 
 /** `POST /api/automations` body on success. */
@@ -64,28 +73,6 @@ const AddAutomationRequest = z.strictObject({
   schedule: z.string().min(1).max(MAX_SCHEDULE_CHARS),
 });
 
-type ParsedSchedule = { schedule: CatalogSchedule; nextRunAt: number } | { error: string };
-
-/** Parse `0 8 * * 1` or `6h`; one that never comes due is invalid too. */
-function parseSchedule(text: string): ParsedSchedule {
-  const value = text.trim().split(/\s+/).join(" ");
-  const invalid = {
-    error: `"${value}" is not a schedule: use a five-field cron expression such as 0 8 * * 1, or an interval such as 12h`,
-  };
-  const parsed = parseCronOrIntervalSchedule(
-    /^\d+[a-z]*$/i.test(value) ? { interval: value } : { cron: value },
-    { label: "schedule" },
-    [],
-  );
-  if (!parsed) return invalid;
-  try {
-    const nextRunAt = nextScheduleOccurrence(parsed, Date.now());
-    return { schedule: { cron: parsed.cron, interval: parsed.interval }, nextRunAt };
-  } catch {
-    return invalid;
-  }
-}
-
 function packView(pack: CatalogPack): AutomationPackView {
   return {
     id: pack.id,
@@ -98,10 +85,27 @@ function packView(pack: CatalogPack): AutomationPackView {
 }
 
 function listPacks(data: DashboardData): AutomationPacksResponse {
+  const unavailable = trialsUnavailable(data);
   return {
     packs: validateCatalog().packs.map(packView),
     repos: packRepositories({ dbPath: data.queueDbPath, workspaceDir: data.workspaceDir }),
+    ...(unavailable ? { trialsUnavailable: unavailable } : {}),
   };
+}
+
+/** The pack `run` tried, while its repository does not have it yet; undefined for any other run. */
+export function triedPack(workspaceDir: string, run: RunRecord): TriedPack | undefined {
+  const { trial, automationId, repo, trialSchedule } = run;
+  if (!trial || !repo) return undefined;
+  const pack = validateCatalog().packs.find(({ id }) => id === automationId);
+  const workspace = readPackWorkspace(workspaceDir);
+  if (!pack || !workspace?.config.repos.some(({ name }) => name === repo)) return undefined;
+  // An entry of that name may be the person's own rather than the pack.
+  const configured = workspace.config.automations.some(
+    (automation) => automation.id === automationId && automation.repo === repo,
+  );
+  if (configured || hasPack(workspace, pack, repo)) return undefined;
+  return { packId: pack.id, repo, schedule: trialSchedule ?? packView(pack).schedule };
 }
 
 /** Route the two GETs; null for any other path. */
@@ -114,7 +118,7 @@ export function routeAutomationPackRead(
   if (pathname !== "/api/automation-packs/next-run") return null;
   const text = params.get("schedule") ?? "";
   if (text.length > MAX_SCHEDULE_CHARS) return badRequest("schedule is too long");
-  const parsed = parseSchedule(text);
+  const parsed = parsePackSchedule(text);
   if ("error" in parsed) return badRequest(parsed.error);
   const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
   return { status: 200, body: { nextRunAt: parsed.nextRunAt, timeZone } };
@@ -179,7 +183,7 @@ export async function handleAddAutomationPack(
   const { packId, repo } = request.data;
   const pack = validateCatalog().packs.find((candidate) => candidate.id === packId);
   if (!pack) return { status: 404, body: { error: `unknown automation pack "${packId}"` } };
-  const parsed = parseSchedule(request.data.schedule);
+  const parsed = parsePackSchedule(request.data.schedule);
   if ("error" in parsed) return badRequest(parsed.error);
 
   const { workspaceDir, queueDbPath } = data;

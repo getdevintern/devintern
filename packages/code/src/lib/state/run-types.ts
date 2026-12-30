@@ -121,6 +121,8 @@ export interface RunMeta {
    * automation statistic. Absent on every other run.
    */
   trial?: true;
+  /** Cron expression or interval the tried automation has, or would be added with. */
+  trialSchedule?: string;
 }
 
 /** A push of a run's work branch. */

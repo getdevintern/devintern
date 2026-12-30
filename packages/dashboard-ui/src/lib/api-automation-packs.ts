@@ -26,6 +26,15 @@ export interface AutomationPacksResponse {
   packs: AutomationPack[];
   /** null when `workspace.toml` cannot be read. */
   repos: PackRepo[] | null;
+  /** Why this dashboard cannot start a trial; absent when it can. */
+  trialsUnavailable?: string;
+}
+
+/** What a trial tried, ready to be added (`addPack` of its run detail). */
+export interface TriedPack {
+  packId: string;
+  repo: string;
+  schedule: string;
 }
 
 /** `GET /api/automation-packs/next-run` body. */
@@ -45,9 +54,9 @@ export interface AddedAutomation {
   message: string;
 }
 
-export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string };
+export type ApiResult<T> = { ok: true; body: T } | { ok: false; error: string; unanswered?: true };
 
-/** Fetch JSON; a failure is a result with the server's message. */
+/** Fetch JSON; a failure is a result with the server's message, `unanswered` when no response came. */
 export async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
   try {
     const response = await fetch(url, init);
@@ -59,7 +68,8 @@ export async function request<T>(url: string, init?: RequestInit): Promise<ApiRe
         : `HTTP ${response.status}`;
     return { ok: false, error };
   } catch (cause) {
-    return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+    const error = cause instanceof Error ? cause.message : String(cause);
+    return { ok: false, error, unanswered: true };
   }
 }
 

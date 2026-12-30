@@ -12,6 +12,7 @@ import { resolveTrial, trialRunEnv } from "../src/lib/automation/trial";
 import { runTry } from "../src/lib/automation/try-command";
 import { composeScheduledJobActions } from "../src/lib/automation/scheduled-jobs";
 import { tryAutomationViaWorkerDashboard } from "../src/lib/proposals/worker-dashboard-trigger";
+import { resolveRunIdentity } from "../src/lib/task/run-identity";
 import { loadWorkspaceConfig } from "../src/lib/workspace/config";
 
 const PACK = "dependency-security";
@@ -49,8 +50,13 @@ describe("trial marker", () => {
   test("only the exact marker makes a trial", () => {
     expect(isTrialRun({})).toBe(false);
     expect(isTrialRun({ [AUTOMATION_TRIAL_ENV]: "0" })).toBe(false);
-    expect(isTrialRun(trialRunEnv({ HOME: "/h" }))).toBe(true);
-    expect(trialRunEnv({ HOME: "/h" }).HOME).toBe("/h");
+    const env = trialRunEnv({ HOME: "/h" }, { interval: "6h" });
+    expect(isTrialRun(env)).toBe(true);
+    expect(env.HOME).toBe("/h");
+    expect(resolveRunIdentity(env)).toMatchObject({ trial: true, trialSchedule: "6h" });
+    expect(resolveRunIdentity({ ...env, [AUTOMATION_TRIAL_ENV]: undefined })).not.toHaveProperty(
+      "trialSchedule",
+    );
   });
 
   test("the agent is told about a trial, and only about a trial", () => {
@@ -94,6 +100,19 @@ describe("resolveTrial", () => {
     });
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(readdirSync(dir)).toEqual(["workspace.toml"]);
+  });
+
+  test("a pack keeps the schedule it was tried with; a configured automation keeps its own", () => {
+    const schedule = { cron: "15 6 * * 2" };
+    const pack = resolveTrial(loadWorkspaceConfig(writeConfig(["web"])), [], {
+      id: PACK,
+      schedule,
+    });
+    expect(pack).toMatchObject({ automation: { cron: "15 6 * * 2" } });
+    const config = loadWorkspaceConfig(writeConfig(["web"], NIGHTLY));
+    expect(resolveTrial(config, config.automations, { id: "nightly", schedule })).toMatchObject({
+      automation: { interval: "15m" },
+    });
   });
 
   test("a pack takes the only repo, and asks when there are several", () => {

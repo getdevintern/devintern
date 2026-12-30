@@ -405,6 +405,38 @@ describe("handleRetryRun", () => {
     automationData.close();
   });
 
+  test("a retried trial is a trial with the same repository and schedule", async () => {
+    const store = new RunStore(dbPath);
+    const id = store.createRun({
+      origin: "manual",
+      automationId: "docs-drift",
+      repo: "web",
+      trial: true,
+      trialSchedule: "15 6 * * 2",
+    });
+    store.finishRun(id, "failed", "agent gave up");
+    store.close();
+    const tried: unknown[] = [];
+    const trialData = new DashboardData({
+      dbPath,
+      workingDir: dir,
+      automationActions: {
+        list: () => [],
+        trigger: async () => ({ ok: false, reason: "a real run" }),
+        tryOut: async (request) => {
+          tried.push(request);
+          return { ok: true };
+        },
+      },
+    });
+    const response = await handleRetryRun(trialData, String(id), stubDeps().deps);
+    expect(response.status).toBe(202);
+    expect(tried).toEqual([
+      { id: "docs-drift", repo: "web", schedule: { cron: "15 6 * * 2", interval: undefined } },
+    ]);
+    trialData.close();
+  });
+
   test("refuses an automation retry when a run of the automation is live", async () => {
     const store = new RunStore(dbPath);
     const id = store.createRun({

@@ -16,6 +16,8 @@ export function viewedStorageKey({ provider, instance, repo, number }: PrDiffTar
   return `${KEY_PREFIX}${provider}|${instance ?? ""}|${repo}#${number}`;
 }
 
+export const trialViewedStorageKey = (runId: number): string => `${KEY_PREFIX}trial|${runId}`;
+
 /** FNV-1a: detects a changed patch; not a security boundary. */
 function hash(text: string): string {
   let value = 0x811c9dc5;

@@ -20,6 +20,7 @@ import {
   interruptedChildStillRunning,
 } from "../workspace/injected-recovery";
 import { startTrial } from "./dashboard-automation-trial";
+import { parsePackSchedule } from "./pack-schedule";
 import { resolveRetryEligibility } from "./dashboard-data";
 import type { DashboardData } from "./dashboard-data";
 import { MAX_RUNS_LIMIT } from "./dashboard-run-filters";
@@ -368,8 +369,18 @@ async function retryAutomationRun(
     return conflict(`a manual run of "${automationId}" was just triggered and is starting`);
   }
 
+  const schedule = run.trialSchedule ? parsePackSchedule(run.trialSchedule) : undefined;
   const trigger = run.trial
-    ? (id: string) => startTrial(data, { id, ...(run.repo ? { repo: run.repo } : {}) }, actorLabel)
+    ? (id: string) =>
+        startTrial(
+          data,
+          {
+            id,
+            ...(run.repo ? { repo: run.repo } : {}),
+            ...(schedule && "schedule" in schedule ? { schedule: schedule.schedule } : {}),
+          },
+          actorLabel,
+        )
     : (triggerOverride ??
       ((id: string) => data.getAutomationActions().trigger(id, { actor: actorLabel })));
   let outcome: ManualTriggerOutcome;

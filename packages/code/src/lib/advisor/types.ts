@@ -4,6 +4,8 @@
  * only, so consumers can rely on everything below.
  */
 
+import type { RunStatus } from "../state/run-types";
+
 export type AdvisorSeverity = "info" | "warning";
 
 export const ADVISOR_STATUSES = ["open", "dismissed", "fixed", "resolved"] as const;
@@ -118,6 +120,8 @@ export interface AdvisorOpportunity extends OpportunityDraft {
   lastSeenAt: number;
   /** Why it was dismissed, when the person gave a reason. */
   dismissedReason?: string;
+  /** Latest trial of the suggested pack in this repository. Not stored. */
+  latestTrial?: { runId: number; status: RunStatus; startedAt: number };
 }
 
 /**

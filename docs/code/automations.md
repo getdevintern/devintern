@@ -72,7 +72,9 @@ devintern worker runs --automation dependency-security
 devintern worker runs artifacts <run id>
 ```
 
-The run page in the dashboard marks the run as a **Trial** and lists its **Trial report** and **Trial diff** under the run's artifacts. Both stay after the worktree is removed.
+In the [dashboard](./dashboard.md), choose **Try it once**: next to **Add automation** for a pack, or next to **Run now** on **Automations**. It runs the agent once and uses your subscription like any run. Trying needs `act` [access](./dashboard-access.md); adding needs `admin`.
+
+The run page says that nothing was pushed, and shows the agent's report, then the diff. If the trial found nothing to change, the page says that instead. For a pack you have not installed, **Add automation** on that page adds it with the repository and schedule you tried. The result stays after the worktree is removed.
 
 - The worker must be running with its dashboard enabled, as for **Run now**. The same license, usage-limit and overlap rules apply: a scheduled occurrence that comes due during a trial is skipped.
 - The agent gets the same prompt, sandbox and checks as in a real run, plus a note that this is a trial. DevIntern commits only in the run's worktree. It does not push, open or merge a pull request, write to your tracker, queue delegated tasks, or send notifications.

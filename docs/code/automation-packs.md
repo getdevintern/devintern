@@ -31,6 +31,8 @@ Choose **Add automation** in the [dashboard](./dashboard.md):
 
 The dialog shows what the pack does, its full prompt, whether it opens pull requests, and anything it still needs, such as `gh` signed in on the worker host. Change the schedule there if you like; the next run time updates with it. Nothing is written until you confirm, and then the dialog links to the new automation.
 
+**Try it once** in the same dialog runs the pack without adding it or opening a pull request, and links to the result. You can add the pack from there. See [Trying an automation first](./automations.md#trying-an-automation-first).
+
 The automation gets the pack's name as its id, or the pack and repository name (`docs-drift-web-app`) when that id is taken. Adding needs [`admin` access](./dashboard-access.md). `devintern worker proposals list --all` shows who added what.
 
 ## Bundled packs

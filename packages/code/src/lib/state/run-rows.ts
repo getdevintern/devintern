@@ -86,7 +86,9 @@ export function runFromRow(row: Record<string, unknown>): RunRecord {
     workStatus: isRunWorkStatus(row.work_status) ? row.work_status : undefined,
     workRef: stringColumn(row.work_ref),
     ...modelRoutingFromRow(row),
-    ...(row.trial === 1 ? { trial: true as const } : {}),
+    ...(row.trial === 1
+      ? { trial: true as const, trialSchedule: stringColumn(row.trial_schedule) }
+      : {}),
     ...(numberColumn(row.owner_pid) !== undefined ? { ownerPid: numberColumn(row.owner_pid) } : {}),
     ...(numberColumn(row.owner_started_at) !== undefined
       ? { ownerStartedAt: numberColumn(row.owner_started_at) }

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { startDashboardServer } from "../src/dashboard-server";
+import type { TrialRequest } from "../src/lib/automation/trial";
 import { loadCatalogPack } from "../src/lib/automation/catalog";
 import { loadWorkspaceAutomationActions } from "../src/lib/automation/workspace-dashboard";
 import type {
@@ -89,6 +90,98 @@ test("lists every bundled pack with its prompt, and only repositories the worker
   ]);
   writeFileSync(configPath(), "[");
   expect((await get<AutomationPacksResponse>("/api/automation-packs")).body.repos).toBeNull();
+});
+
+describe("trying a pack", () => {
+  const PACK = "dependency-security";
+  const tried = (extra = {}) =>
+    fixture.run({ automation_id: PACK, repo: "web", origin: "manual", trial: 1, ...extra });
+  const addPack = async (runId: number) =>
+    (await get<{ addPack?: unknown }>(`/api/runs/${runId}`)).body.addPack;
+
+  test("without a worker the reason is served, and a trial is refused with it", async () => {
+    const { body } = await get<AutomationPacksResponse>("/api/automation-packs");
+    expect(body.trialsUnavailable).toStartWith("The worker is not running.");
+    const response = await fetch(`${base()}/api/automations/${PACK}/trial`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: base() },
+      body: JSON.stringify({ repo: "web" }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: body.trialsUnavailable });
+  });
+
+  test("passes the repository and schedule on, and refuses a malformed body", async () => {
+    const requests: TrialRequest[] = [];
+    await server.stop(true);
+    server = startDashboardServer({
+      port: 0,
+      dbPath: fixture.dbPath,
+      queueDbPath: fixture.dbPath,
+      workspaceDir: fixture.workspaceDir,
+      automationActions: {
+        ...loadWorkspaceAutomationActions(fixture.workspaceDir),
+        tryOut: async (request) => {
+          requests.push(request);
+          return { ok: true };
+        },
+      },
+      tailscaleAutodetect: false,
+    });
+    const { body } = await get<AutomationPacksResponse>("/api/automation-packs");
+    expect(body).not.toHaveProperty("trialsUnavailable");
+    const start = async (json: unknown) =>
+      (
+        await fetch(`${base()}/api/automations/${PACK}/trial`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: base() },
+          body: JSON.stringify(json),
+        })
+      ).status;
+    for (const invalid of [
+      [],
+      { repo: 1 },
+      { repo: " " },
+      { schedule: 6 },
+      { schedule: "daily" },
+    ]) {
+      expect([invalid, await start(invalid)]).toEqual([invalid, 400]);
+    }
+    expect(requests).toEqual([]);
+    expect(await start({ repo: "web", schedule: " 6h " })).toBe(202);
+    expect(await start({})).toBe(202);
+    expect(requests).toEqual([
+      { id: PACK, repo: "web", schedule: { cron: undefined, interval: "6h" } },
+      { id: PACK },
+    ]);
+  });
+
+  test("the run says how to add what was tried, until it is installed", async () => {
+    const run = tried({ trial_schedule: "15 6 * * 2" });
+    const request = { packId: PACK, repo: "web", schedule: "15 6 * * 2" };
+    expect(await addPack(run)).toEqual(request);
+    // Without a chosen schedule, the pack's own.
+    expect(await addPack(tried())).toEqual({ ...request, schedule: "0 8 * * 1" });
+    expect((await add(request)).status).toBe(201);
+    expect(await addPack(run)).toBeUndefined();
+    expect(await addPack(tried({ repo: "api" }))).toMatchObject({ repo: "api" });
+  });
+
+  test("no other run offers a pack", async () => {
+    for (const extra of [
+      { trial: 0 },
+      { automation_id: "my-own" },
+      { repo: "removed" },
+      { repo: undefined },
+    ]) {
+      expect([extra, await addPack(tried(extra))]).toEqual([extra, undefined]);
+    }
+    writeFileSync(
+      configPath(),
+      `${TOML}\n[[automations]]\nid = "${PACK}"\nrepo = "web"\ninterval = "6h"\nprompt = "Mine."\n`,
+    );
+    expect(await addPack(tried())).toBeUndefined();
+  });
 });
 
 test("previews a schedule on the host's clock", async () => {

@@ -1,13 +1,14 @@
 /**
- * Add a bundled automation pack: what it does, its full prompt, when it runs
- * and what it needs, with the schedule open to change. Nothing is installed
- * before the person confirms.
+ * Add a bundled automation pack, or try it once first: what it does, its full
+ * prompt, when it runs and what it needs, with the schedule open to change.
+ * Nothing is installed before the person confirms.
  */
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { ComponentProps, FormEvent, ReactNode } from "react";
 import { CircleCheck } from "lucide-react";
 
+import { TrialNote, TrialProgress, TrialStarted } from "@/components/TryAutomation";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,6 +20,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAccessGate } from "@/lib/access";
 import { addAutomationPack, fetchAutomationPacks, fetchNextRun } from "@/lib/api-automation-packs";
 import type {
   AddedAutomation,
@@ -28,6 +30,7 @@ import type {
   NextRun,
   PackRepo,
 } from "@/lib/api-automation-packs";
+import { useTrial } from "@/lib/api-trials";
 import { automationHash } from "@/lib/routes";
 import { formToSchedule, FREQUENCIES, scheduleToForm } from "@/lib/schedule-form";
 import type { Frequency, ScheduleForm } from "@/lib/schedule-form";
@@ -39,6 +42,10 @@ import { formatNextRun, humanizeSchedule } from "@/views/automation-schedule";
 export interface PackTarget {
   packId: string;
   repo?: string;
+  /** Schedule to start from instead of the pack's own. */
+  schedule?: string;
+  /** Opened from a trial's result, so no other trial is offered. */
+  tried?: boolean;
 }
 
 const FREQUENCY_LABELS: Record<Frequency, string> = {
@@ -231,31 +238,93 @@ function RepoField({
   );
 }
 
+/** Someone who cannot add an automation opens the form to try it. */
+function packFormTitle(name: string, repo: string | undefined, mayAdd: boolean): string {
+  if (mayAdd) return `Add “${name}”${repo ? ` to ${repo}` : ""}`;
+  return `Try “${name}”${repo ? ` in ${repo}` : ""}`;
+}
+
+function PackFormButtons({
+  busy,
+  starting,
+  blocked,
+  canTry,
+  onTry,
+  onClose,
+}: {
+  /** The pack is being added. */
+  busy: boolean;
+  /** A trial is being started. */
+  starting: boolean;
+  /** The schedule is not valid. */
+  blocked: boolean;
+  canTry: boolean;
+  onTry: () => void;
+  onClose: () => void;
+}) {
+  const admin = useAccessGate("admin");
+  const mayTry = useAccessGate("act");
+  const locked = busy || starting || blocked;
+  return (
+    <DialogFooter>
+      <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+        {starting ? "Close" : "Cancel"}
+      </Button>
+      {canTry ? (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={locked || !mayTry.allowed}
+          title={mayTry.hint}
+          aria-busy={starting || undefined}
+          onClick={onTry}
+        >
+          {starting ? "Starting…" : "Try it once"}
+        </Button>
+      ) : null}
+      <Button
+        type="submit"
+        disabled={locked || !admin.allowed}
+        title={admin.hint}
+        aria-busy={busy || undefined}
+      >
+        {busy ? "Adding…" : "Add automation"}
+      </Button>
+    </DialogFooter>
+  );
+}
+
 function PackForm({
   pack,
   repos,
+  trialsUnavailable,
   target,
   onClose,
   onAdded,
 }: {
   pack: AutomationPack;
   repos: readonly PackRepo[];
+  trialsUnavailable?: string;
   target: PackTarget;
   onClose: () => void;
   onAdded: (added: AddedAutomation) => void;
 }) {
   const [repo, setRepo] = useState(target.repo ?? repos[0]?.name ?? "");
-  const [form, setForm] = useState(() => scheduleToForm(pack.schedule));
+  const [form, setForm] = useState(() => scheduleToForm(target.schedule ?? pack.schedule));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const promptId = useId();
   const schedule = formToSchedule(form);
   const nextRun = useNextRun(schedule);
+  const admin = useAccessGate("admin");
+  const { trial, start } = useTrial();
+  const starting = trial.step === "starting";
+  const locked = busy || starting || nextRun?.ok === false;
   const requires = repos.find(({ name }) => name === repo)?.requires ?? [];
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || nextRun?.ok === false) return;
+    if (locked || !admin.allowed) return;
     setBusy(true);
     setError(null);
     const result = await addAutomationPack({ packId: pack.id, repo, schedule });
@@ -264,11 +333,14 @@ function PackForm({
     else setError(result.error);
   };
 
+  if (trial.step === "started") {
+    return <TrialStarted id={pack.id} runId={trial.runId} onClose={onClose} />;
+  }
   return (
     <form className="grid min-w-0 gap-4" onSubmit={(event) => void submit(event)}>
       <DialogHeader className="pr-8">
         <DialogTitle className="[overflow-wrap:anywhere]">
-          Add “{pack.name}”{target.repo ? ` to ${target.repo}` : ""}
+          {packFormTitle(pack.name, target.repo, admin.allowed)}
         </DialogTitle>
         <DialogDescription>{pack.description}</DialogDescription>
       </DialogHeader>
@@ -305,23 +377,24 @@ function PackForm({
           <code className="font-mono">prompts</code> folder.
         </p>
       </div>
+      {target.tried ? null : <TrialNote unavailable={trialsUnavailable} repo={repo} />}
+      <TrialProgress trial={trial} />
       {error ? (
         <p role="alert" className="text-xs [overflow-wrap:anywhere] text-danger">
           {error}
         </p>
       ) : null}
-      <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-          Cancel
-        </Button>
-        <Button
-          type="submit"
-          disabled={busy || nextRun?.ok === false}
-          aria-busy={busy || undefined}
-        >
-          {busy ? "Adding…" : "Add automation"}
-        </Button>
-      </DialogFooter>
+      <PackFormButtons
+        busy={busy}
+        starting={starting}
+        blocked={nextRun?.ok === false}
+        canTry={!target.tried && !trialsUnavailable}
+        onTry={() => {
+          setError(null);
+          void start({ id: pack.id, repo, schedule });
+        }}
+        onClose={onClose}
+      />
     </form>
   );
 }
@@ -397,6 +470,7 @@ function DialogBody({ target, onClose }: { target: PackTarget; onClose: () => vo
       <PackForm
         pack={pack}
         repos={packs.body.repos}
+        trialsUnavailable={packs.body.trialsUnavailable}
         target={target}
         onClose={onClose}
         onAdded={setAdded}

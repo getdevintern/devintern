@@ -1,12 +1,12 @@
 /**
  * "Worth trying" in the Overview's Advisor section: automations, connections
  * and worker features a repository could gain from. They are not problems, so
- * they have no severity and no warning color. Dismiss and Reopen need `act`,
- * Add automation and Enable need `admin`, and Discuss opens a workspace chat,
- * which needs `admin` too.
+ * they have no severity and no warning color. Dismiss, Reopen and Try it once
+ * need `act`, Add automation (whose dialog offers the trial too) and Enable
+ * need `admin`, and Discuss opens a workspace chat, which needs `admin` too.
  */
 
-import { MessageSquare, Plus, Power } from "lucide-react";
+import { FlaskConical, MessageSquare, Plus, Power } from "lucide-react";
 
 import { PANEL } from "@/components/overview/OverviewPanel";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,8 @@ import type { AdvisorOpportunity } from "@/lib/api-advisor";
 import { openAssistant } from "@/lib/assistant-bus";
 import { isDemoMode } from "@/lib/demo";
 import { DOCS_ORIGIN } from "@/lib/feedback-links";
-import { cn } from "@/lib/utils";
+import { runHash } from "@/lib/routes";
+import { cn, formatAgo } from "@/lib/utils";
 
 const HEADINGS = {
   open: "Worth trying",
@@ -45,20 +46,19 @@ function OpportunityButtons({
   const canChange = useAccessGate("act").allowed && !isDemoMode();
   const { title, status } = opportunity;
   const open = status === "open";
-  const canChangeConfig = open && admin && !isDemoMode();
-  const canAdd = canChangeConfig && addPackAction(opportunity) !== null;
-  const canEnable = canChangeConfig && opportunity.action.kind === "config_change";
+  const hasPack = open && canChange && addPackAction(opportunity) !== null;
+  const canEnable = open && admin && canChange && opportunity.action.kind === "config_change";
   return (
     <div className="flex flex-wrap items-center gap-1.5 pt-0.5 empty:hidden">
-      {canAdd ? (
+      {hasPack ? (
         <Button
           type="button"
           size="sm"
-          aria-label={`Add automation: ${title}`}
+          aria-label={`${admin ? "Add automation" : "Try it once"}: ${title}`}
           onClick={() => onAdd(opportunity)}
         >
-          <Plus aria-hidden="true" />
-          Add automation
+          {admin ? <Plus aria-hidden="true" /> : <FlaskConical aria-hidden="true" />}
+          {admin ? "Add automation" : "Try it once"}
         </Button>
       ) : null}
       {canEnable ? (
@@ -100,10 +100,31 @@ function OpportunityButtons({
   );
 }
 
+function LatestTrial({ opportunity, now }: { opportunity: AdvisorOpportunity; now: number }) {
+  const { latestTrial, title } = opportunity;
+  if (!latestTrial) return null;
+  const { runId, status, startedAt } = latestTrial;
+  const label =
+    status === "in_progress"
+      ? "Trial running"
+      : status === "succeeded"
+        ? "Latest trial"
+        : "Latest trial (did not finish)";
+  return (
+    <span>
+      <a className="ref-link" href={runHash(runId)} aria-label={`${label}: ${title}`}>
+        {label}
+      </a>{" "}
+      <span className="tabular">{formatAgo(startedAt, now)}</span>
+    </span>
+  );
+}
+
 function OpportunityRow({
   opportunity,
+  now,
   ...actions
-}: OpportunityActions & { opportunity: AdvisorOpportunity }) {
+}: OpportunityActions & { opportunity: AdvisorOpportunity; now: number }) {
   const { key, title, detail, status, requires = [], docsPath, dismissedReason } = opportunity;
   return (
     <li className="grid min-w-0 gap-1.5 px-4 py-3" data-opportunity-key={key}>
@@ -134,6 +155,7 @@ function OpportunityRow({
             Guide
           </a>
         ) : null}
+        <LatestTrial opportunity={opportunity} now={now} />
       </div>
       <OpportunityButtons opportunity={opportunity} {...actions} />
     </li>
@@ -145,12 +167,14 @@ export function Opportunities({
   opportunities,
   status,
   more,
+  now,
   ...actions
 }: OpportunityActions & {
   opportunities: readonly AdvisorOpportunity[];
   status: AdvisorOpportunity["status"];
   /** Open ones the server left out. */
   more: number;
+  now: number;
 }) {
   if (opportunities.length === 0) return null;
   return (
@@ -160,7 +184,7 @@ export function Opportunities({
       </h3>
       <ul className={cn(PANEL, "divide-y divide-border")}>
         {opportunities.map((opportunity) => (
-          <OpportunityRow key={opportunity.key} opportunity={opportunity} {...actions} />
+          <OpportunityRow key={opportunity.key} opportunity={opportunity} now={now} {...actions} />
         ))}
       </ul>
       {status === "open" && more > 0 ? (
