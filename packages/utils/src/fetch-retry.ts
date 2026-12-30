@@ -2,8 +2,14 @@ import { fetchWithTimeout } from "./fetch-timeout.ts";
 
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
 
+/** Longest wait a `Retry-After` header can ask for, unless the caller sets another limit. */
+const DEFAULT_MAX_RETRY_AFTER_MS = 60_000;
+
+/** Longest delay a timer can hold (signed 32-bit); above it, `setTimeout` fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, Math.min(ms, MAX_TIMER_MS)));
 }
 
 /**
@@ -53,12 +59,17 @@ function defaultMaxRetries(): number {
   return parsed;
 }
 
-/** Wait a `Retry-After` header asks for (seconds or an HTTP date), or `undefined` without one. */
+/**
+ * Wait a `Retry-After` header asks for (seconds or an HTTP date). `undefined`
+ * when it names no usable wait: missing, unparsable, negative or a past date.
+ */
 function retryAfterMs(header: string | null): number | undefined {
   if (!header) return undefined;
-  const seconds = Number.parseInt(header, 10);
-  if (!Number.isNaN(seconds)) return seconds * 1000;
-  return Math.max(0, new Date(header).getTime() - Date.now());
+  const seconds = Number(header);
+  // Numbers never reach the date parser, which reads "-5" as a month.
+  if (!Number.isNaN(seconds)) return seconds >= 0 ? seconds * 1000 : undefined;
+  const wait = Date.parse(header) - Date.now();
+  return wait >= 0 ? wait : undefined;
 }
 
 /** Exponential backoff before the next attempt, capped, with up to 50% jitter. */
@@ -77,7 +88,9 @@ function backoffMs(attempt: number, baseDelay: number, maxDelay: number, jitter:
  *   `fetch` (tests/proxies). `shouldRetry` is asked right before each repeat of
  *   the request; `false` returns the last response or throws the last error.
  *   `attemptTimeoutMs` (off by default) limits each attempt on its own,
- *   including reading its response body, and a timed-out attempt is retried
+ *   including reading its response body, and a timed-out attempt is retried.
+ *   `maxRetryAfterMs` (default 60 seconds) limits the wait a `Retry-After`
+ *   header can ask for: a longer one returns that response without a retry
  * @returns The fetch Response object
  */
 export async function fetchWithRetry(
@@ -92,6 +105,7 @@ export async function fetchWithRetry(
     fetchImpl?: typeof fetch;
     shouldRetry?: () => boolean;
     attemptTimeoutMs?: number;
+    maxRetryAfterMs?: number;
   } = {},
 ): Promise<Response> {
   const {
@@ -103,6 +117,7 @@ export async function fetchWithRetry(
     fetchImpl = fetch,
     shouldRetry = () => true,
     attemptTimeoutMs,
+    maxRetryAfterMs = DEFAULT_MAX_RETRY_AFTER_MS,
   } = retryOptions;
   const send = () =>
     attemptTimeoutMs === undefined
@@ -123,9 +138,16 @@ export async function fetchWithRetry(
           return response;
         }
 
-        const delay =
-          retryAfterMs(response.headers.get("Retry-After")) ??
-          backoffMs(attempt, baseDelay, maxDelay, jitter);
+        const requestedWait = retryAfterMs(response.headers.get("Retry-After"));
+        const waitTooLong =
+          requestedWait !== undefined && requestedWait > Math.min(maxRetryAfterMs, MAX_TIMER_MS);
+        if (waitTooLong && verbose) {
+          console.warn(
+            `⚠️  HTTP ${response.status} from ${url}, not retrying: the server asked to wait ${Math.ceil(requestedWait / 1000)}s`,
+          );
+        }
+        if (waitTooLong) return response;
+        const delay = requestedWait ?? backoffMs(attempt, baseDelay, maxDelay, jitter);
 
         if (verbose) {
           console.warn(
