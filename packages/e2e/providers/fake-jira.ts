@@ -270,6 +270,8 @@ export class FakeJiraTracker implements TrackerFixture {
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
+      // A stalled attachment must stay open until the client gives up.
+      idleTimeout: 0,
       fetch: (request) =>
         this.rejectUnauthorized(request) ??
         this.remoteLinks.route(request) ??

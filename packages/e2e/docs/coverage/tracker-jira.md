@@ -135,6 +135,24 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: Live gateway behavior is unproven, including which URL form Jira reports for attachments in OAuth mode. A redirect from the gateway to the media CDN, a foreign host in OAuth mode, and worker runs (same pipeline) are not exercised.
 - Last reviewed: 2026-12-27
 
+### Jira: a stalled attachment is skipped after the per-file time limit and the task still runs
+
+- Gap id: `e2e-tracker-jira-attachment-stalled`
+- Surface: External dependency: Jira Cloud attachment content endpoint
+- Status: `default`
+- Evidence: `tests/local/tracker-jira-attachments.test.ts` ("built CLI gives up on a stalled Jira attachment and still runs the task"), `bun run --filter @devintern/e2e test`
+- Missing: The 5 minutes are not waited out: a preload fires the timer. A stall before the response headers, a slow but steady body, a stalled metadata request for an embedded file (it has no such limit), and the 500 MB run total are not exercised. Other trackers share the download code but have no e2e test of the limit. Real Jira and media CDN behavior is unproven.
+- Last reviewed: 2026-12-30
+
+### Jira: an oversized attachment is skipped, by declared size or while reading, and the task still runs
+
+- Gap id: `e2e-tracker-jira-attachment-oversized`
+- Surface: External dependencies: Jira Cloud attachment content endpoint and the media CDN it redirects to
+- Status: `default`
+- Evidence: `tests/local/tracker-jira-attachments.test.ts` ("built CLI refuses a Jira attachment whose Content-Length is over 100 MB" and "built CLI stops reading a chunked Jira attachment at 100 MB"), `bun run --filter @devintern/e2e test`
+- Missing: The 500 MB total per run is not exercised, because it would move half a gigabyte per test run. A `Content-Length` that understates the body and a file of exactly 100 MB are not exercised. Other trackers share the download code but have no e2e test of the limit. Real Jira and media CDN behavior is unproven.
+- Last reviewed: 2026-12-30
+
 ## Tracker plan status
 
 ### Jira
@@ -457,6 +475,20 @@ recording proxy must see no request.
   through the gateway under this site's cloud ID with the bearer token. Gateway
   URLs with another cloud ID, one that only shares its prefix, and one that
   reaches it through `..` are refused.
+
+The limit tests put a small healthy file after the bad one, and check that it is
+saved, the agent runs once, and the bad file is named in one warning.
+
+- Stalled: the content route sends a few bytes and then nothing.
+  `helpers/attachment-timeout-preload.cjs` fires the 5-minute timer once the
+  fake reports the stall, and logs each such timer so no other one can be hit.
+- Declared size: a `node:http` host behind the CDN redirect declares more than
+  100 MB and never sends it (`Bun.serve` drops such a header).
+- Chunked: the fake streams one reused buffer without `Content-Length` and stops
+  when the CLI disconnects, well before its 150 MB cap.
+
+Both oversized files are also embedded in the description, and are requested and
+reported once.
 
 No Atlassian account or credential is needed; the only skip is the built-CLI
 guard.
