@@ -7,9 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "bun check",
-    "format": "oxfmt \"src/**/*.ts\" \"src/**/*.tsx\" \"vite.config.ts\"",
-    "format:check": "oxfmt --check \"src/**/*.ts\" \"src/**/*.tsx\" \"vite.config.ts\"",
+    "typecheck": "bun check && bun check -p scripts/dashboard-screenshots",
+    "format": "oxfmt \"src/**/*.ts\" \"src/**/*.tsx\" \"scripts/dashboard-screenshots/**/*.ts\" \"vite.config.ts\"",
+    "format:check": "oxfmt --check \"src/**/*.ts\" \"src/**/*.tsx\" \"scripts/dashboard-screenshots/**/*.ts\" \"vite.config.ts\"",
     "lint": "oxlint .",
     "test": "bun test"
   },

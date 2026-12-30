@@ -1,0 +1,11 @@
+{
+  // Checked on its own: the step's types come from `packages/code`, which is
+  // written without `noUncheckedIndexedAccess`.
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": false,
+    "types": ["bun"],
+    "paths": { "@/*": ["../../src/*"] }
+  },
+  "include": ["**/*.ts"]
+}
