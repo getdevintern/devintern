@@ -1,10 +1,25 @@
 /** Issue attachments of the fake Jira server (`fake-jira.ts`). */
 
-/** How the content route answers: with bytes, a redirect to the media CDN, or an error. */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+/** A chunked body without `Content-Length`; the fake counts what it has sent. */
+export interface FakeEndlessBody {
+  /** Where the fake gives up, so a client without a size limit still finishes. */
+  capBytes: number;
+  sentBytes: number;
+}
+
+/**
+ * How the content route answers: with bytes, a redirect to the media CDN, an
+ * error, a body that stops after a few bytes, or one sent in chunks up to a cap.
+ */
 type FakeJiraContent =
   | { bytes: Uint8Array<ArrayBuffer> }
   | { redirect: string }
-  | { status: number };
+  | { status: number }
+  | { stalled: { onStall: () => void } }
+  | { endless: FakeEndlessBody };
 
 interface FakeJiraAttachment {
   id: string;
@@ -42,11 +57,13 @@ export class FakeJiraAttachments {
     const url = `${input.base ?? this.siteUrl()}${path}`;
     const { filename, content, mimeType = "application/octet-stream" } = input;
     this.byId.set(id, { id, filename, mimeType, url, content });
-    if (input.issueKey) {
-      const ids = this.idsByIssue.get(input.issueKey) ?? [];
-      this.idsByIssue.set(input.issueKey, [...ids, id]);
-    }
+    if (input.issueKey) this.listOn(input.issueKey, id);
     return { id, url };
+  }
+
+  /** List an attachment on an issue created after it, so the description can embed it. */
+  listOn(issueKey: string, id: string): void {
+    this.idsByIssue.set(issueKey, [...(this.idsByIssue.get(issueKey) ?? []), id]);
   }
 
   /** `attachment` issue field; absent while the issue has none, as other tests expect. */
@@ -74,7 +91,10 @@ export class FakeJiraAttachments {
     if ("status" in content) {
       return Response.json({ errorMessages: ["Attachment unavailable"] }, content);
     }
-    return new Response(content.bytes, { headers: { "content-type": attachment.mimeType } });
+    const headers = { "content-type": attachment.mimeType };
+    if ("stalled" in content) return new Response(stalledBody(content.stalled), { headers });
+    if ("endless" in content) return new Response(endlessBody(content.endless), { headers });
+    return new Response(content.bytes, { headers });
   }
 
   private payload({ id, filename, mimeType, url, content }: FakeJiraAttachment) {
@@ -88,6 +108,51 @@ export class FakeJiraAttachments {
       author: { displayName: "E2E Reporter" },
     };
   }
+}
+
+/** A few bytes, then nothing until the client or `server.stop(true)` closes it. */
+function stalledBody({ onStall }: { onStall: () => void }): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1, 2, 3]));
+      onStall();
+    },
+  });
+}
+
+/** One reused buffer, pulled only as fast as the client reads, until it disconnects. */
+function endlessBody(body: FakeEndlessBody): ReadableStream<Uint8Array> {
+  const chunk = new Uint8Array(64 * 1024);
+  return new ReadableStream({
+    pull(controller) {
+      if (body.sentBytes >= body.capBytes) return controller.close();
+      body.sentBytes += chunk.byteLength;
+      controller.enqueue(chunk);
+    },
+  });
+}
+
+/**
+ * A media host that declares `declaredBytes` but sends only a few of them.
+ * Uses `node:http` because `Bun.serve` drops a `Content-Length` that differs
+ * from the body. Reach it through `redirect` content, as the CDN is reached.
+ */
+export async function startDeclaredSizeHost(declaredBytes: number) {
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests += 1;
+    response.writeHead(200, { "content-length": declaredBytes });
+    response.write("abc");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/file`,
+    requests: () => requests,
+    stop(): void {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
 }
 
 /**
