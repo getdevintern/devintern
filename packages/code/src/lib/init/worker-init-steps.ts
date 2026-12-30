@@ -554,6 +554,14 @@ async function promptReadyQuery(
       rejectQuery();
       continue;
     }
+    if (run.connectTrackerLater) {
+      // Nothing can run the query or look up its labels before the connection.
+      void trackFunnelStep("query_checked", { result: "skipped", tracker: run.trackerType });
+      run.log(
+        `   Not checked yet: \`devintern worker doctor\` checks the query once ${run.trackerName} is connected.`,
+      );
+      break;
+    }
     // Offer the devintern label only once the query works; the default query's is handled.
     const handled = isDefaultTaskQuery(run.trackerType, query) ? [DEVINTERN_LABEL] : [];
     if (run.deps.dryRunQuery) {

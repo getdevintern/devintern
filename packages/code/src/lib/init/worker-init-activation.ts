@@ -393,12 +393,14 @@ export async function signInOnce(ctx: PromptRun, workspaceDir: string): Promise<
       return "signed_in";
     }
     ctx.signInDeclined = true;
+    ctx.signInSkipped = true;
     void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });
     return "skipped";
   } catch (error) {
     if (isPromptAbort(error)) throw error;
     ctx.signInDeclined = true;
     if (isLoginSkipped(error)) {
+      ctx.signInSkipped = true;
       // How to sign in later comes with the relay step or the closing summary.
       ctx.log("⏭️  Sign-in skipped.");
       void trackFunnelStep("sign_in", { result: "skipped", signedIn: "skipped" });

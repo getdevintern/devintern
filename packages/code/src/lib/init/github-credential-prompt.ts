@@ -16,12 +16,17 @@ export type GitHubWizardConnect = () => Promise<GitHubCredentialChoice>;
 /** `later`: the sign-in was skipped and GitHub access is left for after setup. */
 export type GitHubCredentialChoice = "oauth" | "token" | "paste" | "later";
 
+/** Whether GitHub signs in, now or after setup, so no token is asked for or checked. */
+export function usesGitHubSignIn(choice: GitHubCredentialChoice): boolean {
+  return choice === "oauth" || choice === "later";
+}
+
 /**
- * Ask how to connect GitHub Issues. With the sign-in as the credential only
- * the repository is left to ask.
+ * Ask how to connect GitHub Issues. With the sign-in as the credential (now or
+ * after setup) only the repository is left to ask.
  *
- * @param askRest - Asks what is left after a sign-in
- * @returns `oauth` when signed in and nothing else needs asking, else how to ask for the token
+ * @param askRest - Asks what is left without a token
+ * @returns `oauth` or `later` when nothing else needs asking, else how to ask for the token
  */
 export async function askGitHubCredential(
   github: GitHubWizardConnect,
@@ -29,7 +34,6 @@ export async function askGitHubCredential(
 ): Promise<GitHubCredentialChoice> {
   if (process.env.GITHUB_TOKEN) return "token";
   const choice = await github();
-  if (choice !== "oauth") return choice;
-  await askRest();
-  return "oauth";
+  if (usesGitHubSignIn(choice)) await askRest();
+  return choice;
 }

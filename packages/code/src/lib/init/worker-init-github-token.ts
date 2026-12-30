@@ -14,6 +14,7 @@ import { gitHubSlugFromRemote } from "../workspace/env";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 import { describeGitHubCliToken, readGitHubCliToken } from "./github-cli-token";
 import type { GitHubCliToken } from "./github-cli-token";
+import { usesGitHubSignIn } from "./github-credential-prompt";
 import { offerGitHubCliToken } from "./github-cli-token-offer";
 import { GITHUB_PR_TOKEN_STEP, TRACKER_SETUP } from "./scaffold";
 import { githubWizardConnect } from "./worker-init-github-signin";
@@ -51,7 +52,7 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
     }
     return true;
   }
-  if (existing.GITHUB_TOKEN) return true;
+  if (existing.GITHUB_TOKEN || trackerStepLeftGitHub(run)) return true;
   if (process.env.GITHUB_TOKEN) {
     // The installed service carries only PATH and DEVINTERN_WORKSPACE_DIR, so a
     // shell export would be lost when the worker starts; persist it instead.
@@ -65,7 +66,7 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
     logGitHubPrTokenIntro(run.log, { githubOrigin: await hasGitHubPullRequestHost(run) });
   }
   const choice = await githubWizardConnect(run, { optional: !githubTracker })();
-  if (choice === "oauth" || choice === "later") return true;
+  if (usesGitHubSignIn(choice)) return true;
   const repoSlug = await githubSlugForWorkspace(run);
 
   const token = choice === "paste" ? null : readCliToken(run);
@@ -92,6 +93,11 @@ export async function githubTokenStep(run: SetupRun): Promise<boolean> {
   await promptSteps([tokenStep], run.prompt, run.log, values, run.promptSecret);
   if (values.GITHUB_TOKEN) saveGitHubToken(envPath, values.GITHUB_TOKEN, run.log);
   return true;
+}
+
+/** The tracker step already asked about this same connection, and it was left for later. */
+function trackerStepLeftGitHub(run: PromptRun): boolean {
+  return run.trackerType === "github" && run.connectTrackerLater === true;
 }
 
 function readCliToken(run: PromptRun): GitHubCliToken | null {
