@@ -1,8 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 
-import { DEFAULT_REMOTE_AUTH_CALLBACK_PORT } from "./auth-callback";
-
 /**
  * Read a text file, or return `null` when it does not exist.
  *
@@ -54,32 +52,6 @@ export function canOpenBrowser(
     return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY || env.WSL_DISTRO_NAME || env.WSL_INTEROP);
   }
   return true;
-}
-
-/**
- * Resolve the localhost port for the OAuth/magic-link callback server.
- *
- * Prefer `DEVINTERN_AUTH_CALLBACK_PORT` when set; otherwise use a stable port
- * for remote shells (SSH LocalForward), and an ephemeral port locally.
- */
-export function resolveAuthCallbackPort(
-  env: NodeJS.ProcessEnv = process.env,
-  remote = isRemoteCliSession(env),
-): number | undefined {
-  const raw = env.DEVINTERN_AUTH_CALLBACK_PORT?.trim();
-  if (raw) {
-    const port = Number(raw);
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      throw new Error(
-        `DEVINTERN_AUTH_CALLBACK_PORT must be an integer 1–65535 (got ${JSON.stringify(raw)}).`,
-      );
-    }
-    return port;
-  }
-  if (remote) {
-    return DEFAULT_REMOTE_AUTH_CALLBACK_PORT;
-  }
-  return undefined;
 }
 
 /**
