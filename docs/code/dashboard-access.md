@@ -96,7 +96,7 @@ Entries are Tailscale logins (matched without regard to case) or `"*"`. A level 
 
 Assistant chats about a run, PR or automation (page chats) run your agent with shell access on the worker machine, on your subscription, with the worker's `GITHUB_TOKEN`, so they need `admin` like the workspace assistant. `page_chat_level = "act"` opens them to every caller with `act`, which by default is every device that can reach the dashboard; the dashboard prints a warning at startup when it is set. Any other value is rejected. A device below the page-chat level gets 403 on the chat routes, and the **Ask** buttons and starter prompts are hidden.
 
-A control above your level is disabled, with the tooltip "Read-only from this device". The sidebar footer shows who the dashboard thinks you are: **this machine**, your Tailscale login, or **remote device**. A request above your level gets HTTP 403 with `{ "error": "...", "requiredLevel": "act" }`.
+A control above your level is disabled, and its tooltip says why: "Read-only from this device", or "Needs admin access on this worker" when you have `act`. The sidebar footer (the page footer on a phone) shows who the dashboard thinks you are: **this machine**, your Tailscale login, your token, or **remote device**. Below `act`, it also spells out the reason. A request above your level gets HTTP 403 with `{ "error": "...", "requiredLevel": "act" }`.
 
 ## Access tokens for scripts
 

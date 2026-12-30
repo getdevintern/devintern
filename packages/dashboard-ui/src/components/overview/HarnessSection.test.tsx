@@ -12,6 +12,8 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 
 import { HarnessSection } from "@/components/overview/HarnessSection";
+import { AccessProvider, READ_ONLY_HINT } from "@/lib/access";
+import type { AccessMe } from "@/lib/access";
 import { QUEUE_CHANGED_EVENT } from "@/lib/api";
 import type { OverviewHarnessEntry, OverviewHarnesses } from "@/lib/api-overview";
 
@@ -78,18 +80,18 @@ async function flush(): Promise<void> {
 async function renderSection(
   entries: OverviewHarnessEntry[],
   workerRunning: boolean = true,
+  me: AccessMe | null = null,
 ): Promise<void> {
+  const section = createElement(HarnessSection, {
+    harnesses: harnesses(entries),
+    workerRunning,
+    busy: false,
+    configMissing: false,
+    queueDbMissing: false,
+    now: NOW,
+  });
   await act(async () => {
-    root.render(
-      createElement(HarnessSection, {
-        harnesses: harnesses(entries),
-        workerRunning,
-        busy: false,
-        configMissing: false,
-        queueDbMissing: false,
-        now: NOW,
-      }),
-    );
+    root.render(createElement(AccessProvider, { value: me }, section));
     await flush();
   });
 }
@@ -295,4 +297,23 @@ test("the harness name is URL-encoded in the endpoint", async () => {
   await confirmClear("my agent");
 
   expect(fetchCalls[0]?.url).toBe("/api/harnesses/my%20agent/clear-limit");
+});
+
+test("Clear limit needs act access", async () => {
+  stubFetch(200, {});
+  const clearButton = () => buttons(harnessRow("claude"), "Clear limit")[0];
+  const caller: AccessMe["caller"] = { kind: "tailscale", login: "a@b.c", name: "A" };
+
+  await renderSection([limited], true, { caller, level: "read" });
+  expect(clearButton()?.hasAttribute("disabled")).toBe(true);
+  expect(clearButton()?.getAttribute("title")).toBe(READ_ONLY_HINT);
+
+  for (const me of [
+    { caller, level: "act" },
+    { caller: { kind: "local" }, level: "admin" },
+  ] satisfies AccessMe[]) {
+    await renderSection([limited], true, me);
+    expect(clearButton()?.hasAttribute("disabled")).toBe(false);
+    expect(clearButton()?.getAttribute("title")).toBe("Clear the recorded usage limit");
+  }
 });

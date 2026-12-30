@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { BookOpen, Bug, Lightbulb, UserRound } from "lucide-react";
 
-import { callerLabel, useAccess, useAccessGate } from "@/lib/access";
+import { accessHint, callerLabel, useAccess, useAccessGate } from "@/lib/access";
 
 import { isDemoMode } from "@/lib/demo";
 import { DOCS_URL, newIssueUrl, parseHealthVersion } from "@/lib/feedback-links";
@@ -37,6 +37,8 @@ export function SidebarHelp() {
   const demo = isDemoMode();
   const me = useAccess();
   const report = useAccessGate("act");
+  // Spelled out for phones, which cannot hover a disabled control's tooltip.
+  const limit = accessHint(me, "act");
   return (
     <div className="dashboard-help" role="group" aria-label="Help and feedback">
       {demo ? null : (
@@ -79,6 +81,9 @@ export function SidebarHelp() {
             {me.level && me.level !== "admin" ? ` · ${me.level}` : ""}
           </span>
         </p>
+      ) : null}
+      {limit && !demo ? (
+        <p className="dashboard-help-version dashboard-help-limit">{limit}</p>
       ) : null}
       {version ? <p className="dashboard-help-version">devintern {version}</p> : null}
     </div>

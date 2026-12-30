@@ -5,21 +5,24 @@ import { Slot } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 
+// Disabled buttons still take pointer events so their `title` explains why, so
+// every hover and active style is scoped to `not-disabled:` (also matches links).
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-[0.8125rem] font-medium whitespace-nowrap transition-[background-color,border-color,color,opacity] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-45 aria-busy:pointer-events-none aria-busy:opacity-70 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-[0.8125rem] font-medium whitespace-nowrap transition-[background-color,border-color,color,opacity] duration-150 ease-out outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 not-disabled:active:not-aria-[haspopup]:translate-y-px disabled:cursor-not-allowed disabled:opacity-45 aria-busy:pointer-events-none aria-busy:opacity-70 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/85 active:bg-primary/75",
+        default:
+          "bg-primary text-primary-foreground not-disabled:hover:bg-primary/85 not-disabled:active:bg-primary/75",
         outline:
-          "border-border-strong bg-card text-foreground hover:bg-hover hover:border-subtle-foreground/60 active:bg-raised aria-expanded:bg-hover",
+          "border-border-strong bg-card text-foreground not-disabled:hover:bg-hover not-disabled:hover:border-subtle-foreground/60 not-disabled:active:bg-raised aria-expanded:bg-hover",
         secondary:
-          "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+          "bg-secondary text-secondary-foreground not-disabled:hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
         ghost:
-          "text-muted-foreground hover:bg-hover hover:text-foreground active:bg-raised aria-expanded:bg-hover aria-expanded:text-foreground",
+          "text-muted-foreground not-disabled:hover:bg-hover not-disabled:hover:text-foreground not-disabled:active:bg-raised aria-expanded:bg-hover aria-expanded:text-foreground",
         destructive:
-          "border-danger-border bg-danger-subtle text-danger hover:bg-danger/20 focus-visible:border-danger focus-visible:ring-danger/30",
-        link: "text-primary underline-offset-4 hover:underline",
+          "border-danger-border bg-danger-subtle text-danger not-disabled:hover:bg-danger/20 focus-visible:border-danger focus-visible:ring-danger/30",
+        link: "text-primary underline-offset-4 not-disabled:hover:underline",
       },
       size: {
         default:
