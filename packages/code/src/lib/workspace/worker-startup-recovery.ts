@@ -1,8 +1,7 @@
 /**
  * Worker startup recovery: steps that settle what a previous (dead) worker
  * left behind before any acquirer is constructed or polls. Run by
- * `runWorkspaceWorker` in this order: tracker settings migration, then
- * orphaned-run recovery.
+ * `runWorkspaceWorker`.
  */
 
 import { existsSync } from "fs";
@@ -20,7 +19,6 @@ import { ScheduledRetryStore } from "../state/run-retry";
 import type { TaskTrackerClient } from "../trackers/client";
 import { findRepo } from "./config";
 import type { WorkspaceConfig } from "./config";
-import { migrateCommittedTrackerSettings } from "./migrate-checkout";
 import { loadWorkspaceTrackerSettings } from "./tracker-settings";
 import { worktreesDir } from "./paths";
 import { BASE_WORKTREE_NAME, RepoManager } from "./repo-manager";
@@ -34,24 +32,6 @@ export function baseWorktreePath(workspaceDir: string, repo: string): string {
 /** Orphaned-run feedback cutoff: `WORKER_ORPHAN_MAX_AGE_HOURS`, default 7 days. */
 function orphanMaxAgeMs(): number {
   return parseEnvInteger("WORKER_ORPHAN_MAX_AGE_HOURS", 24 * 7, { min: 0 }) * 60 * 60 * 1000;
-}
-
-/**
- * One-time startup migration: copy committed `settings.json` tracker sections
- * from every repo's base worktree (and the workspace home) into
- * `workspace.toml` `[trackers]` (new keys only), so status names no longer
- * depend on what each repo checks in. No git work: only existing directories
- * are read.
- */
-export function migrateWorkspaceTrackerSettings(
-  config: WorkspaceConfig,
-  workspaceDir: string,
-): void {
-  const settingsDirs = [
-    ...config.repos.map((repo) => baseWorktreePath(workspaceDir, repo.name)).filter(existsSync),
-    workspaceDir,
-  ];
-  for (const dir of settingsDirs) migrateCommittedTrackerSettings(workspaceDir, dir);
 }
 
 /**
@@ -97,8 +77,7 @@ export async function recoverOrphanedWorkspaceRuns(options: {
       }
     }
 
-    // Status names come from workspace.toml [trackers] (migrated from any
-    // committed settings.json by migrateWorkspaceTrackerSettings beforehand).
+    // Status names come from workspace.toml [trackers].
     const settings = loadWorkspaceTrackerSettings(workspaceDir) ?? config.trackerSettings ?? null;
     const trackerType = config.defaults.tracker || "multi-team";
     retryStore = new RetryStateStore(dbPath);

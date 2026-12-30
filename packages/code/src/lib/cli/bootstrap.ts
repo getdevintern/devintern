@@ -1,4 +1,4 @@
-import { existsSync, renameSync } from "fs";
+import { existsSync } from "fs";
 import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 import { config } from "dotenv";
@@ -71,10 +71,8 @@ export function findEnvFileArg(argv: readonly string[]): string | undefined {
  * Load environment variables from standard locations or a custom file.
  *
  * Searches upward from the current working directory for the nearest plain
- * `.env`, then falls back to the home and package directories. A checkout's
- * legacy `.devintern-code/.env` is not read: it is moved into the workspace
- * on first run (`migrateLegacyCheckout`), and registered checkouts take
- * their settings from the workspace.
+ * `.env`, then falls back to the home and package directories. Registered
+ * checkouts take their settings from the workspace instead.
  *
  * @param envFile - Optional explicit `.env` path (exits on missing file)
  * @returns Path to the loaded .env file, or `null` if none was found
@@ -185,25 +183,4 @@ export async function checkForCliUpdate(): Promise<void> {
     noUpdateEnv: "DEVINTERN_NO_UPDATE",
     autoUpdateEnv: "DEVINTERN_AUTO_UPDATE",
   });
-}
-
-/**
- * Rename legacy `.claude-intern` project config to `.devintern-code` once.
- */
-export function migrateLegacyConfigDir(): void {
-  const cwd = process.cwd();
-  const newDir = resolve(cwd, ".devintern-code");
-  const oldDir = resolve(cwd, ".claude-intern");
-
-  if (existsSync(newDir)) return;
-  if (existsSync(oldDir)) {
-    try {
-      renameSync(oldDir, newDir);
-      console.log(`ℹ️  Migrated legacy config directory: .claude-intern → .devintern-code`);
-    } catch (error) {
-      console.warn(
-        `⚠️  Failed to migrate legacy config directory .claude-intern: ${error instanceof Error ? error.message : error}`,
-      );
-    }
-  }
 }

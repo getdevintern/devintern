@@ -20,7 +20,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DashboardFixture } from "../../helpers/dashboard";
 import {
@@ -33,12 +33,12 @@ import { checkedCommand } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { cliPrs } from "../../helpers/worker-cli-state";
 import { randomToken } from "../../helpers/worker-doctor";
 import { filesWithSecrets, isGitStore } from "../../helpers/secret-scan";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const SOURCE = "jira";
 /** Poll ticks to observe after each settled state, proving nothing else runs. */
@@ -155,20 +155,9 @@ test.skipIf(!existsSync(cliPath))(
       const branch = `feature/${issue.key.toLowerCase()}`;
 
       await w.prepare();
-      // Project settings travel with the repo; the fixture ignores the
-      // directory, so force-add the per-project Jira statuses.
       const statuses = statusesFor(tracker);
       expect(statuses.prStatus).not.toBe(statuses.inProgressStatus);
-      const settingsDir = join(w.seed, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(buildTrackerSettings("jira", tracker.projectKey(), statuses), null, 2)}\n`,
-      );
-      const seedGit = (...args: string[]) => checkedCommand(["git", ...args], w.seed, w.env);
-      await seedGit("add", "-f", ".devintern-code/settings.json");
-      await seedGit("commit", "-m", "Add Jira project settings");
-      await seedGit("push");
+      writeTrackerSettings(w, "jira", tracker.projectKey(), statuses);
 
       forge = new FakeGitlabForge({
         gitDir: w.remote,

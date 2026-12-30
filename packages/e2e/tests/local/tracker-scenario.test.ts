@@ -1,11 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  buildTrackerSettings,
   TrackerScenario,
   TRACKER_STATUS_SETTINGS,
   TRACKER_UNRELATED_LABEL,
 } from "../../helpers/tracker-scenario";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 import type { TrackerFixture, TrackerTicket } from "../../providers/tracker";
 import { GitHub } from "../../providers/github";
 
@@ -24,13 +27,22 @@ const stubTracker: TrackerFixture = {
   findTickets: async () => [],
 };
 
-test("buildTrackerSettings scopes statuses to the tracker and project key", () => {
-  expect(buildTrackerSettings("github", "org/fixture", { prStatus: "In Review" })).toEqual({
-    github: { projects: { "org/fixture": { prStatus: "In Review" } } },
-  });
-  expect(buildTrackerSettings("gitlab", "root/repo", { todoStatus: "To Do" })).toEqual({
-    gitlab: { projects: { "root/repo": { todoStatus: "To Do" } } },
-  });
+test("writeTrackerSettings scopes statuses to the tracker and project key", () => {
+  const root = mkdtempSync(join(tmpdir(), "devintern-e2e-trackers-"));
+  try {
+    const fixture = { env: { DEVINTERN_WORKSPACE_DIR: root } };
+    writeTrackerSettings(fixture, "github", "org/fixture", { prStatus: "In Review" });
+    writeTrackerSettings(fixture, "gitlab", "root/repo", { todoStatus: "To Do" });
+    expect(Bun.TOML.parse(readFileSync(join(root, "workspace.toml"), "utf8"))).toEqual({
+      defaults: { tracker: "github" },
+      trackers: {
+        github: { projects: { "org/fixture": { pr_status: "In Review" } } },
+        gitlab: { projects: { "root/repo": { todo_status: "To Do" } } },
+      },
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("tracker scenario derives default statuses, labels and unique selectors", () => {

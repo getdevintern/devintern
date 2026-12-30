@@ -13,11 +13,10 @@ import { FakeJiraTracker } from "../providers/fake-jira";
 import { FakeSupabaseAuth, fakeAccessToken } from "../providers/fake-supabase-auth";
 import { FakeRelay } from "./fake-relay";
 import { statusesFor } from "./offline-jira";
-import { checkedCommand } from "./process";
 import { proxyEnvironment, startRecordingProxy } from "./recording-proxy";
 import type { RecordingProxy } from "./recording-proxy";
-import { buildTrackerSettings } from "./tracker-scenario";
 import { WorkerFixture } from "./worker";
+import { writeTrackerSettings } from "./tracker-settings";
 
 const SUPABASE_PRELOAD = resolve(import.meta.dir, "supabase-redirect-preload.cjs");
 const ATLASSIAN_PRELOAD = resolve(import.meta.dir, "atlassian-redirect-preload.cjs");
@@ -84,7 +83,7 @@ export function jiraOAuthWorkerEnv(fakes: {
  * After {@link WorkerFixture.prepare}: save the session `devintern worker login`
  * would have saved, and push the per-project Jira statuses with the repo.
  */
-export async function signInAndPushJiraSettings(
+export async function signInAndWriteJiraSettings(
   daemon: WorkerFixture,
   jira: FakeJiraTracker,
   session: { accessToken: string; refreshToken: string },
@@ -103,17 +102,7 @@ export async function signInAndPushJiraSettings(
     { mode: 0o600 },
   );
   chmodSync(sessionPath, 0o600);
-  // Project settings travel with the repo; force-add the per-project Jira statuses.
-  const settingsDir = join(daemon.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("jira", jira.projectKey(), statusesFor(jira)), null, 2)}\n`,
-  );
-  const seedGit = (...args: string[]) => checkedCommand(["git", ...args], daemon.seed, daemon.env);
-  await seedGit("add", "-f", ".devintern-code/settings.json");
-  await seedGit("commit", "-m", "Add Jira project settings");
-  await seedGit("push");
+  writeTrackerSettings(daemon, "jira", jira.projectKey(), statusesFor(jira));
 }
 
 /**
@@ -172,7 +161,7 @@ export async function withJiraOAuthWorker(
     // The worker goes first, so it is not polling services that just vanished.
     cleanups.unshift(() => daemon.dispose());
     await daemon.prepare();
-    await signInAndPushJiraSettings(daemon, jira, session, sessionSeconds);
+    await signInAndWriteJiraSettings(daemon, jira, session, sessionSeconds);
 
     const credentialPath = (file: string) => join(daemon.workspaceDir, "credentials", file);
     const seeded: string[] = [];

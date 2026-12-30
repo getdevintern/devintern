@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
@@ -8,10 +8,11 @@ import {
   assertTicketState,
   IMPLEMENTATION_COMMENT_MARKER,
 } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings, TRACKER_UNRELATED_LABEL } from "../../helpers/tracker-scenario";
+import { TRACKER_UNRELATED_LABEL } from "../../helpers/tracker-scenario";
 import type { TrackerStatusSettings } from "../../helpers/tracker-scenario";
 import type { TrackerTicket } from "../../providers/tracker";
 import { FakeLinearTracker } from "../../providers/fake-linear";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 interface LinearSeed {
   issue: TrackerTicket;
@@ -68,12 +69,7 @@ function writeLinearSettings(
   teamKey: string,
   statuses: Required<TrackerStatusSettings>,
 ): void {
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildTrackerSettings("linear", teamKey, statuses), null, 2)}\n`,
-  );
+  writeTrackerSettings(run, "linear", teamKey, statuses);
 }
 
 /** Initialize the isolated local bare remote and prepare the CLI workspace. */

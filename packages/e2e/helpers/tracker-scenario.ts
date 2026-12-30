@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { GitHub } from "../providers/github";
 import type {
   TrackerComment,
@@ -10,6 +8,7 @@ import type {
 import { collectGitHubCleanupFailures, throwCleanupFailures } from "./cleanup";
 import type { CleanupFailure } from "./cleanup";
 import { FixtureWorkspace } from "./fixture-workspace";
+import { writeTrackerSettings } from "./tracker-settings";
 
 /**
  * Mutually-exclusive status labels every tracker lifecycle scenario uses.
@@ -27,7 +26,7 @@ export const TRACKER_STATUS_LABELS = {
 /** A non-status label that must survive every status transition. */
 export const TRACKER_UNRELATED_LABEL = "e2e: keep";
 
-/** Per-project status names written into `.devintern-code/settings.json`. */
+/** Per-project status names written under `[trackers]` in `workspace.toml`. */
 export interface TrackerStatusSettings {
   inProgressStatus?: string;
   todoStatus?: string;
@@ -67,20 +66,6 @@ function statusLabelsVariable(trackerType: string): string | undefined {
     default:
       return undefined;
   }
-}
-
-/**
- * Build the tracker-scoped `.devintern-code/settings.json` body.
- *
- * The project key mirrors what `resolveProjectKey` derives for the tracker so
- * the CLI finds the configured per-project statuses.
- */
-export function buildTrackerSettings(
-  trackerType: string,
-  projectKey: string,
-  statuses: TrackerStatusSettings,
-): Record<string, unknown> {
-  return { [trackerType]: { projects: { [projectKey]: statuses } } };
 }
 
 /**
@@ -218,7 +203,7 @@ export class TrackerScenario extends FixtureWorkspace {
     }
 
     await this.prepare(`https://github.com/${this.github.repository}.git`, token, providerEnv);
-    this.writeSettings();
+    writeTrackerSettings(this, this.tracker.type, this.tracker.projectKey(), this.statuses);
   }
 
   /** Run the CLI by tracker key or query, with comments enabled. */
@@ -363,18 +348,6 @@ export class TrackerScenario extends FixtureWorkspace {
     throwCleanupFailures(
       `Tracker cleanup failed for ${this.id}; tickets ${ticketKeys.join(", ") || "not created"}`,
       failures,
-    );
-  }
-
-  private writeSettings(): void {
-    mkdirSync(join(this.cwd, ".devintern-code"), { recursive: true });
-    writeFileSync(
-      join(this.cwd, ".devintern-code", "settings.json"),
-      `${JSON.stringify(
-        buildTrackerSettings(this.tracker.type, this.tracker.projectKey(), this.statuses),
-        null,
-        2,
-      )}\n`,
     );
   }
 }

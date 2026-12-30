@@ -3,8 +3,7 @@
  *
  * `devintern TASK-123` started in a checkout whose `origin` matches a
  * `[[repos]]` entry (manual-only or not) runs in place, but takes its
- * configuration and state from the workspace instead of the checkout's
- * `.devintern-code/`: the same env layers a worker task gets (shared `.env`,
+ * configuration and state from the workspace: the same env layers a worker task gets (shared `.env`,
  * the repo's `env_file` and `[repos.env]`, pipeline references), the
  * workspace queue DB, auth session, license cache, telemetry, and prompt
  * overrides. It stays a manual run: the worker-subprocess marker is not set.
@@ -198,8 +197,7 @@ export function applyManualWorkspaceRun(
      */
     runtimeOnly?: boolean;
     /**
-     * Create `<workspace>/state/code/` and move legacy `.devintern-code/`
-     * state into it (default true). Read-only commands pass false so they
+     * Create `<workspace>/state/code/` (default true). Read-only commands pass false so they
      * never write to the workspace.
      */
     ensureState?: boolean;

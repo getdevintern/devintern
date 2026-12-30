@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
@@ -8,6 +8,7 @@ import {
   AZURE_DEVOPS_STORY_POINTS_FIELD,
   FakeAzureDevOpsTracker,
 } from "../../providers/fake-azure-devops";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const ESTIMATION_COMMENT_MARKER = "Automated Story Points Estimation";
 
@@ -34,7 +35,7 @@ const TICKET = {
 /**
  * Initialize the isolated local bare remote and prepare the CLI workspace.
  *
- * No `.devintern-code/settings.json` is written: Azure DevOps estimation must
+ * No `[trackers]` settings are written: Azure DevOps estimation must
  * fall back to the default `Microsoft.VSTS.Scheduling.StoryPoints` field.
  */
 async function prepareEstimationWorkspace(
@@ -49,24 +50,12 @@ async function prepareEstimationWorkspace(
 /**
  * Write a project-scoped `storyPointsField` override for the Azure DevOps
  * project, keyed the way users configure statuses: by the project name the
- * tracker resolves (`AZURE_DEVOPS_PROJECT`). The CLI runs with the checkout as
- * its cwd, and `.devintern-code/` is gitignored by the fixture.
+ * tracker resolves (`AZURE_DEVOPS_PROJECT`).
  */
 function writeStoryPointsFieldSettings(run: FixtureWorkspace, projectKey: string): void {
-  const settingsDir = join(run.cwd, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      {
-        "azure-devops": {
-          projects: { [projectKey]: { storyPointsField: CUSTOM_STORY_POINTS_FIELD } },
-        },
-      },
-      null,
-      2,
-    )}\n`,
-  );
+  writeTrackerSettings(run, "azure-devops", projectKey, {
+    storyPointsField: CUSTOM_STORY_POINTS_FIELD,
+  });
 }
 
 /** Run `devintern <id> --estimate` through the isolated fixture. */

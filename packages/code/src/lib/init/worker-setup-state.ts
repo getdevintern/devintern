@@ -15,12 +15,7 @@ import { polledSources } from "../observability/polled-sources";
 import { hasNothingToAcquire } from "../observability/work-sources-readiness";
 import type { WorkspaceConfig } from "../workspace/config";
 import { parseEnvFile } from "../workspace/env";
-import {
-  legacyWorkspaceConfigDir,
-  workspaceCodeStateDir,
-  workspaceConfigPath,
-  workspaceEnvPath,
-} from "../workspace/paths";
+import { workspaceCodeStateDir, workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 
 /** A part of the worker setup that is still missing. */
 export type WorkerSetupGap = "task-query" | "sign-in" | "tracker";
@@ -56,11 +51,7 @@ function trackerNotConnected(
 
 /** A sign-in is stored for the worker; whether it is still accepted is `worker doctor`'s question. */
 async function hasStoredSignIn(workspaceDir: string): Promise<boolean> {
-  // An older release's session stays in the legacy directory until the next worker command.
-  for (const dir of [workspaceCodeStateDir(workspaceDir), legacyWorkspaceConfigDir(workspaceDir)]) {
-    if (await readStoredSession(loadSupabaseConfig(dir))) return true;
-  }
-  return false;
+  return Boolean(await readStoredSession(loadSupabaseConfig(workspaceCodeStateDir(workspaceDir))));
 }
 
 /**

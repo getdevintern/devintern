@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAzureDevOpsTracker } from "../../providers/fake-azure-devops";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 /**
  * Worker dependency gate on Azure DevOps Predecessor links, against the
@@ -77,24 +76,11 @@ async function setUp(tracker: FakeAzureDevOpsTracker, rootPrefix: string, marker
     /** Seed the repo and commit the per-project states (read from the task worktree). */
     prepare: async () => {
       await worker.prepare();
-      const settingsDir = join(worker.seed, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(
-          buildTrackerSettings("azure-devops", tracker.projectKey(), {
-            todoStatus: todo,
-            inProgressStatus: inProgress,
-            prStatus: tracker.statuses.pr,
-          }),
-          null,
-          2,
-        )}\n`,
-      );
-      const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-      await git("add", "--force", ".devintern-code/settings.json");
-      await git("commit", "-m", "Add Azure DevOps project states");
-      await git("push", "origin", worker.baseBranch);
+      writeTrackerSettings(worker, "azure-devops", tracker.projectKey(), {
+        todoStatus: todo,
+        inProgressStatus: inProgress,
+        prStatus: tracker.statuses.pr,
+      });
     },
     /** `devintern worker queue --json` tracker items, through the built CLI. */
     trackerQueue: async (): Promise<QueuedItem[]> => {

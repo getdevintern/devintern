@@ -77,6 +77,7 @@ test("leaves an allowed temp entry behind", () => {
   expect(process.env.TMPDIR).toBeDefined();
   mkdirSync(join(process.env.TMPDIR!, "devintern-tasks-12345"));
   mkdirSync(join(process.env.TMPDIR!, "v8-compile-cache-1001"));
+  mkdirSync(join(process.env.TMPDIR!, "fslock"));
 });
 `;
 

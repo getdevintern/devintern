@@ -122,7 +122,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-pipeline-file.test.ts`. In a two-repo workspace, repo A with its own `pipeline_file` runs only A's plugin step, and repo B runs only `[defaults].pipeline_file`'s step. Per-step markers carrying the pinned repo name show the lists were not merged. Both repositories commit a `.devintern-code/settings.json` `pipeline` whose own plugin never runs, and the worker prints "defines a pipeline, which is not read" for each. Each task logs its selected scope and file, and both branches are pushed.
+- Evidence: `tests/local/worker-pipeline-file.test.ts`. In a two-repo workspace, repo A with its own `pipeline_file` runs only A's plugin step, and repo B runs only `[defaults].pipeline_file`'s step. Per-step markers carrying the pinned repo name show the lists were not merged. Both repositories commit a `.devintern-code/settings.json` `pipeline` whose own plugin never runs. Each task logs its selected scope and file, and both branches are pushed.
 - Missing: Live reload of `[defaults].pipeline_file` between tasks; team-routed (tracker-polled) tasks; `~/` and absolute `pipeline_file` forms; package-name plugins.
 - Last reviewed: 2026-11-27
 

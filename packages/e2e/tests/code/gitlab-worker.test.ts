@@ -3,6 +3,7 @@ import { GitLabWorkerFixture } from "../../helpers/gitlab-worker";
 import type { GitLabWorkerOptions } from "../../helpers/gitlab-worker";
 import { resolveGitLabConfig } from "../../helpers/gitlab-config";
 import { GitLab } from "../../providers/gitlab";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 async function scenario(
   options: GitLabWorkerOptions,
@@ -98,10 +99,7 @@ describe.skipIf(process.env.DEVINTERN_E2E_GITLAB !== "1")("GitLab worker built C
           inProgressStatus: "In Progress",
           prStatus: "In Review",
         };
-        await worker.writeBaseFile(
-          ".devintern-code/settings.json",
-          JSON.stringify({ gitlab: { projects: { [projectPath]: statuses } } }, null, 2) + "\n",
-        );
+        writeTrackerSettings(worker, "gitlab", projectPath, statuses);
         for (const label of ["intern", ...Object.values(statuses)]) {
           await worker.ensureLabel(label);
         }

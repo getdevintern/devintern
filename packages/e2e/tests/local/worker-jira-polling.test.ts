@@ -26,17 +26,15 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { statusesFor } from "../../helpers/offline-jira";
-import { checkedCommand } from "../../helpers/process";
 import {
   assertImplementationComment,
   IMPLEMENTATION_COMMENT_MARKER,
 } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const SOURCE = "jira";
 const INCOMPLETE_COMMENT_MARKER = "Implementation Incomplete";
@@ -154,19 +152,8 @@ test.skipIf(!existsSync(cliPath))(
       });
 
       await w.prepare();
-      // Project settings travel with the repo; the fixture ignores the
-      // directory, so force-add the per-project Jira statuses.
       const statuses = statusesFor(tracker);
-      const settingsDir = join(w.seed, ".devintern-code");
-      mkdirSync(settingsDir, { recursive: true });
-      writeFileSync(
-        join(settingsDir, "settings.json"),
-        `${JSON.stringify(buildTrackerSettings("jira", tracker.projectKey(), statuses), null, 2)}\n`,
-      );
-      const seedGit = (...args: string[]) => checkedCommand(["git", ...args], w.seed, w.env);
-      await seedGit("add", "-f", ".devintern-code/settings.json");
-      await seedGit("commit", "-m", "Add Jira project settings");
-      await seedGit("push");
+      writeTrackerSettings(w, "jira", tracker.projectKey(), statuses);
 
       // 1. Pickup ------------------------------------------------------------
       w.start();

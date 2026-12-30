@@ -51,8 +51,8 @@ afterEachCleanup(async () => {
 interface Services {
   license: FakeLicenseServer;
   env: Record<string, string>;
-  /** Store the session the CLI reads from `checkout`. */
-  signIn: (checkout: string) => void;
+  /** Store the session the CLI reads from the workspace in `env`. */
+  signIn: (env: Record<string, string | undefined>) => void;
   /** Change what the license server answers for that session. */
   answer: (next: EntitlementAnswer) => void;
 }
@@ -73,8 +73,11 @@ async function services(answer: EntitlementAnswer): Promise<Services> {
       E2E_SUPABASE_URL: auth.url,
       E2E_DEVINTERN_URL: license.websiteUrl,
     },
-    signIn: (checkout) =>
-      storeSession(join(checkout, ".devintern-code", ".auth-session.json"), session),
+    signIn: (env) =>
+      storeSession(
+        join(env.DEVINTERN_WORKSPACE_DIR!, "state", "code", ".auth-session.json"),
+        session,
+      ),
     answer: (next) => license.answerCheck(session.accessToken, next),
   };
 }
@@ -89,7 +92,7 @@ cliTest(
       env,
       prepare: () => {
         s.github.repoPrivate = false;
-        signIn(s.standalone.seed);
+        signIn(s.standalone.env);
       },
     });
     expect(s.server.stdout).toContain("Free for public repositories");
@@ -144,7 +147,7 @@ cliTest(
     expect(signedOut.stderr).toContain("sign in if your account already holds one");
     expect(signedOut.stdout).not.toContain("Server listening on");
 
-    free.signIn(s.seed);
+    free.signIn(s.env);
     for (const [repoPrivate, reason] of [
       [true, "private repository"],
       [undefined, "visibility unknown"],

@@ -29,12 +29,7 @@ import type {
   LinearWizardConnection,
   WizardConnectResult,
 } from "./linear-credential-prompt";
-import {
-  copyProjectSessionToWorkspace,
-  currentUser,
-  signInOnce,
-  workerAuthSessionPath,
-} from "./worker-init-activation";
+import { currentUser, signInOnce, workerAuthSessionPath } from "./worker-init-activation";
 import type { SignInResult } from "./worker-init-activation";
 import { askYesNo } from "./worker-init-policy";
 import type { PromptRun } from "./worker-init-run";
@@ -69,11 +64,6 @@ export async function ensureSignedIn(
   tracker = "Linear",
   options: { alreadyAsked?: boolean } = {},
 ): Promise<SignInResult> {
-  try {
-    copyProjectSessionToWorkspace(run.projectRoot, workspaceDir);
-  } catch {
-    // Signing in below works without the project's session.
-  }
   const signedIn = await currentUser(run, workspaceDir);
   if (signedIn) {
     run.user = signedIn;
@@ -112,7 +102,7 @@ async function connectLinear(
         workspaceFlag: workspaceFlagFor(workspaceConfigPath(workspaceDir)),
         getAccessToken: async () => {
           const user = await requireAuthenticatedUser(
-            createDefaultSupabaseAuthConfig(workerAuthSessionPath(run.projectRoot, workspaceDir)),
+            createDefaultSupabaseAuthConfig(workerAuthSessionPath(workspaceDir)),
             "devintern worker login",
           );
           return user.accessToken;

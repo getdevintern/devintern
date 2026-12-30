@@ -1,5 +1,15 @@
 # @devintern/code Changelog
 
+## [Unreleased]
+
+### Removed
+
+- **Automatic migration from `.devintern-code/`**: checkouts not yet migrated are no longer migrated automatically. If you upgrade from a release before 2.29.0, first run any release from 2.29.0 to 2.57.0 once in each repository (and start the worker once with it), or move the files by hand:
+  - Credentials: run `devintern init --yes` in the repository, then `mv .devintern-code/.env ~/.devintern/env/<repo>.env` (`init` prints the exact path). Until then, runs fail with "Missing required environment variables"
+  - Status names in `.devintern-code/settings.json`: add them under `[trackers.<tracker>.projects.<KEY>]` in `~/.devintern/workspace.toml`
+  - Sign-in: run `devintern login` again. A worker whose relay and GitHub App records are still in `~/.devintern/.devintern-code/` needs `mkdir -p ~/.devintern/state/code && mv ~/.devintern/.devintern-code/{relay,github-app}.json ~/.devintern/state/code/`
+- **Legacy checkout files are ignored without a warning**: `.devintern-code/prompts/`, `automations.toml`, and `settings.json` pipelines no longer print a notice, and `worker init` and `worker add-repo` no longer import `.devintern-code/.env` or seed a routing rule from it. Existing `.devintern-code/` and `.claude-intern/` folders are left untouched
+
 ## [2.57.0] - 2026-12-30
 
 Reporting and dashboard clarity release: `devintern worker report` shows what was delivered in one repository, and the dashboard says why a pull request waits for you, what a plan is waiting for, and what a run without a pull request delivered. CI repair leaves failures that come from the base branch alone, files attached in Asana, Azure DevOps, and Trello reach the agent, and the worker tells you before the Pilot ends and when it stops taking new work.

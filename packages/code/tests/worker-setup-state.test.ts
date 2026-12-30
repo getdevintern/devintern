@@ -75,7 +75,6 @@ describe("workerSetupGaps", () => {
 
   test.each([
     ["state/code/.auth-session.json", SESSION],
-    [".devintern-code/.auth-session.json", SESSION],
     [".env", "LICENSE_KEY=key\n"],
   ])("%s counts as entitled without asking a server", async (path, content) => {
     write(path, content);

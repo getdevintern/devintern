@@ -1669,7 +1669,7 @@ describe("runNonInteractiveWorkerInit", () => {
     expect(saved).not.toContain("export JIRA_BASE_URL");
   });
 
-  test("--repo-from-cwd imports the checkout env and seeds routing like add-repo", async () => {
+  test("--repo-from-cwd does not import a legacy checkout env or seed routing from it", async () => {
     mkdirSync(join(repoDir, ".devintern-code"), { recursive: true });
     writeFileSync(
       join(repoDir, ".devintern-code", ".env"),
@@ -1683,12 +1683,11 @@ describe("runNonInteractiveWorkerInit", () => {
     );
     expect(report.error).toBeUndefined();
     const config = loadWorkspaceConfig(join(workspaceDir, "workspace.toml"));
-    expect(config.repos[0].env).toEqual({ JIRA_EMAIL: "other@acme.test" });
-    expect(config.routing).toEqual([expect.objectContaining({ repo: "app", project: "APP" })]);
+    expect(config.repos[0].env).toEqual({});
+    expect(config.routing).toEqual([]);
     const saved = readFileSync(join(workspaceDir, ".env"), "utf8");
-    expect(saved).toContain("APP_ONLY=1");
-    expect(saved).toContain("JIRA_DEFAULT_PROJECT_KEY=APP");
-    expect(saved).not.toContain("WEBHOOK_QUEUE_DB");
+    expect(saved).not.toContain("APP_ONLY");
+    expect(saved).not.toContain("JIRA_DEFAULT_PROJECT_KEY");
     expect(saved).not.toContain("other@acme.test");
   });
 });

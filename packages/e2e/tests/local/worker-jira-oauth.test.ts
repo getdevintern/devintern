@@ -17,7 +17,7 @@ import { expect, test } from "bun:test";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { FAKE_RELAY_WORKER_ID, FakeRelay } from "../../helpers/fake-relay";
-import { jiraOAuthWorkerEnv, signInAndPushJiraSettings } from "../../helpers/jira-oauth-worker";
+import { jiraOAuthWorkerEnv, signInAndWriteJiraSettings } from "../../helpers/jira-oauth-worker";
 import { statusesFor } from "../../helpers/offline-jira";
 import { command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
@@ -119,7 +119,7 @@ test.skipIf(!existsSync(cliPath))(
       };
 
       await daemon.prepare();
-      await signInAndPushJiraSettings(daemon, jira, { accessToken: signInToken, refreshToken });
+      await signInAndWriteJiraSettings(daemon, jira, { accessToken: signInToken, refreshToken });
       const statuses = statusesFor(jira);
 
       // 1. Headless start: nothing to do but approve ---------------------------

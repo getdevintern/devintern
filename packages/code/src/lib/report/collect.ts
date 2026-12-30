@@ -394,21 +394,12 @@ function pipelineStepsFrom(value: Record<string, unknown> | null): string[] | nu
 }
 
 /** Describe the selected pipeline without loading plugins or running checks. */
-function collectPipelineInfo(cwd: string): Pick<ReportContext, "pipelineScope" | "pipelineSteps"> {
+function collectPipelineInfo(): Pick<ReportContext, "pipelineScope" | "pipelineSteps"> {
   try {
     const repoFile = process.env.DEVINTERN_WORKSPACE_PIPELINE_REPO?.trim();
     if (repoFile) {
       const steps = pipelineStepsFrom(readJsonObject(resolve(repoFile)));
       return { pipelineScope: "workspace-repo", pipelineSteps: steps ?? BUILT_IN_PIPELINE };
-    }
-    const settings = readJsonObject(join(cwd, ".devintern-code", "settings.json"));
-    const repositoryPipeline =
-      settings && settings.pipeline && typeof settings.pipeline === "object"
-        ? (settings.pipeline as Record<string, unknown>)
-        : null;
-    if (repositoryPipeline) {
-      const steps = pipelineStepsFrom(repositoryPipeline);
-      return { pipelineScope: "repository", pipelineSteps: steps ?? BUILT_IN_PIPELINE };
     }
     const defaultFile = process.env.DEVINTERN_WORKSPACE_PIPELINE_DEFAULT?.trim();
     if (defaultFile) {
@@ -480,7 +471,7 @@ export async function collectDiagnostics(
           }),
         }
       : {}),
-    ...collectPipelineInfo(cwd),
+    ...collectPipelineInfo(),
   };
   try {
     if (db && run) context.run = summarizeRun(db, run, redaction);

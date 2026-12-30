@@ -30,7 +30,7 @@ Exactly one complete definition runs. Step lists are never merged across scopes.
 2. `pipeline_file` on `[defaults]` in `workspace.toml`.
 3. The built-in default: `implement → commit → auto-review → finalize`.
 
-Pipelines live only in the workspace, so a pull request cannot change the steps or plugin code a run executes. A `pipeline` block in a repository's `.devintern-code/settings.json` is no longer read; DevIntern prints a warning when it finds one.
+Pipelines live only in the workspace, so a pull request cannot change the steps or plugin code a run executes.
 
 If a referenced workspace file is missing or invalid, the run fails and names the repository and file; it does not fall back. See [Workspaces → Pipelines for the fleet and per repository](./workspaces.md#pipelines-for-the-fleet-and-per-repository) for the `workspace.toml` reference.
 

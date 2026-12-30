@@ -21,16 +21,15 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import type { CleanupFailure } from "../../helpers/cleanup";
 import { throwCleanupFailures } from "../../helpers/cleanup";
 import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeGitLabIssues } from "../../providers/fake-gitlab-issues";
 import type { FakeGitLabExternalIssue } from "../../providers/fake-gitlab-issues";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const STATUS = { todo: "e2e-todo", inProgress: "e2e-in-progress" } as const;
 /** A non-status label that must survive every transition. */
@@ -102,30 +101,16 @@ function setUp(rootPrefix: string, marker: string) {
 }
 
 /**
- * Seed the repo, commit the per-project status labels (the task child reads
- * `.devintern-code/settings.json` from its worktree), and start the worker.
+ * Seed the repo, write the per-project status labels, and start the worker.
  * `prStatus` equals `inProgressStatus`: the bare remote opens no PR.
  */
 async function startWorker(worker: WorkerFixture, tracker: FakeGitLabIssues): Promise<void> {
   await worker.prepare();
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      buildTrackerSettings("gitlab", tracker.projectPath, {
-        todoStatus: STATUS.todo,
-        inProgressStatus: STATUS.inProgress,
-        prStatus: STATUS.inProgress,
-      }),
-      null,
-      2,
-    )}\n`,
-  );
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await git("add", "--force", ".devintern-code/settings.json");
-  await git("commit", "-m", "Configure GitLab status labels");
-  await git("push", "origin", worker.baseBranch);
+  writeTrackerSettings(worker, "gitlab", tracker.projectPath, {
+    todoStatus: STATUS.todo,
+    inProgressStatus: STATUS.inProgress,
+    prStatus: STATUS.inProgress,
+  });
   worker.start();
   await worker.waitForReady();
 }

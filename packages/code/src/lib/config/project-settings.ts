@@ -4,9 +4,7 @@ import { loadWorkspaceTrackerSettings } from "../workspace/tracker-settings";
 
 /**
  * Load workflow settings for the current run: tracker project settings from
- * `[trackers]` in the workspace's `workspace.toml`. A repository's
- * `.devintern-code/settings.json` is no longer read; its tracker sections are
- * copied into the workspace by the automatic migration.
+ * `[trackers]` in the workspace's `workspace.toml`.
  *
  * @returns Settings, or `null` when the workspace defines none
  */

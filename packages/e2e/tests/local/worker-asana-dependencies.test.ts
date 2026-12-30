@@ -18,14 +18,13 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { checkedCommand } from "../../helpers/process";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeAsanaTracker } from "../../providers/fake-asana";
 import type { TrackerTicket } from "../../providers/tracker";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const POLL_INTERVAL_SECONDS = 1;
 /** Gate evaluations observed while a ticket is held: "several ticks". */
@@ -68,29 +67,13 @@ function diagnostics(worker: WorkerFixture, tracker: FakeAsanaTracker, detail = 
   );
 }
 
-/** Commit the Asana section names to the seeded repo (see worker-asana-polling). */
-async function commitAsanaSettings(
-  worker: WorkerFixture,
-  tracker: FakeAsanaTracker,
-): Promise<void> {
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      buildTrackerSettings("asana", tracker.projectKey(), {
-        todoStatus: tracker.statuses.todo,
-        inProgressStatus: tracker.statuses.inProgress,
-        prStatus: tracker.statuses.inProgress,
-      }),
-      null,
-      2,
-    )}\n`,
-  );
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await git("add", "-f", ".devintern-code/settings.json");
-  await git("commit", "-m", "Configure Asana sections");
-  await git("push", "origin", worker.baseBranch);
+/** Write the Asana section names to `[trackers]`. */
+function writeAsanaSettings(worker: WorkerFixture, tracker: FakeAsanaTracker): void {
+  writeTrackerSettings(worker, "asana", tracker.projectKey(), {
+    todoStatus: tracker.statuses.todo,
+    inProgressStatus: tracker.statuses.inProgress,
+    prStatus: tracker.statuses.inProgress,
+  });
 }
 
 function createWorker(tracker: FakeAsanaTracker, selector: string): WorkerFixture {
@@ -109,7 +92,7 @@ function createWorker(tracker: FakeAsanaTracker, selector: string): WorkerFixtur
 
 async function startWorker(worker: WorkerFixture, tracker: FakeAsanaTracker): Promise<void> {
   await worker.prepare();
-  await commitAsanaSettings(worker, tracker);
+  writeAsanaSettings(worker, tracker);
   worker.start();
   await worker.waitForReady();
   await worker.waitForOutput(/Polling asana every 1s/, 10_000, "the Asana polling acquirer");

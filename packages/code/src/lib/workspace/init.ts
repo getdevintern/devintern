@@ -3,22 +3,16 @@
  *
  * `scaffold` writes a commented `~/.devintern/workspace.toml` plus a shared
  * `.env`. `add-repo` runs inside an existing checkout and adds it to the
- * workspace: the origin remote becomes a `[[repos]]` entry, the
- * repo's `.devintern-code/.env` keys merge into the workspace `.env`, and
- * conflicting values are demoted to that repo's inline `[repos.env]` instead
- * of silently overwriting anything (never guess). New entries are appended
+ * workspace: the origin remote becomes a `[[repos]]` entry. New entries are appended
  * as text, so hand-written comments in the existing config survive.
  */
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 
-import { findProjectRoot } from "@devintern/utils";
-
 import { Utils } from "../utils";
 import { writeSecretFile } from "../utils/secret-file";
 import { loadWorkspaceConfig, parseWorkspaceConfig } from "./config";
-import { parseEnvFile } from "./env";
 import { resolveWorkspaceDir, workspaceConfigPath, workspaceEnvPath } from "./paths";
 
 export const CONFIG_TEMPLATE = `# DevIntern workspace: one worker drives every repo listed here.
@@ -181,9 +175,6 @@ export const ENV_TEMPLATE = `# Shared workspace environment: tracker credentials
 # Advanced no-relay installs may add GITHUB_APP_ID + a private key here.
 # Per-repo overrides go in [repos.env] in workspace.toml.
 `;
-
-/** Values that should never be copied into the shared workspace env. */
-const ENV_SHARED_SKIP = new Set(["WEBHOOK_QUEUE_DB"]);
 
 export function tomlString(value: string): string {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -426,12 +417,8 @@ export function runWorkerScaffold(): number {
   return 0;
 }
 
-/** add-repo's extras for a new `[[repos]]` entry. */
+/** Optional keys for a new `[[repos]]` entry. */
 export interface RepoEntryExtras {
-  /** Values that differ from the workspace `.env`; kept in the entry's `[repos.env]`. */
-  conflicts?: Record<string, string>;
-  /** Seeds a `[[routing.rules]]` entry unless a rule already claims this project. */
-  projectKey?: string;
   /** Written as the entry's `default_branch` (the base task worktrees and task PRs use). */
   defaultBranch?: string;
 }
@@ -443,37 +430,22 @@ export interface RepoEntryExtras {
  *
  * @param content - Current workspace.toml text
  * @param remote - Origin remote URL of the repository
- * @param extras - Repo-local env conflicts and a routing project to seed
- * @returns Updated text, the entry's name, whether it was added, and the seeded project
+ * @param extras - Optional keys for the new entry
+ * @returns Updated text, the entry's name, and whether it was added
  */
 export function appendRepoEntry(
   content: string,
   remote: string,
   extras: RepoEntryExtras = {},
-): { content: string; name: string; added: boolean; seededProject?: string } {
+): { content: string; name: string; added: boolean } {
   const config = parseWorkspaceConfig(content);
   const existing = config.repos.find((repo) => repo.remote === remote);
   if (existing) return { content, name: existing.name, added: false };
   const name = deriveRepoName(remote, config.repos);
   let block = `\n[[repos]]\nname = ${tomlString(name)}\nremote = ${tomlString(remote)}\n`;
   if (extras.defaultBranch) block += `default_branch = ${tomlString(extras.defaultBranch)}\n`;
-  const conflicts = Object.entries(extras.conflicts ?? {});
-  if (conflicts.length > 0) {
-    block += "  [repos.env]\n";
-    for (const [key, value] of conflicts) {
-      block += `  ${key} = ${tomlString(value)}\n`;
-    }
-  }
-  const { projectKey } = extras;
-  const projectTaken = config.routing.some(
-    (rule) => rule.project && projectKey && rule.project.toLowerCase() === projectKey.toLowerCase(),
-  );
-  const seededProject = projectKey && !projectTaken ? projectKey : undefined;
-  if (seededProject) {
-    block += `\n[[routing.rules]]\nrepo = ${tomlString(name)}\nproject = ${tomlString(seededProject)}\n`;
-  }
   const separator = content.endsWith("\n") ? "" : "\n";
-  return { content: content + separator + block, name, added: true, seededProject };
+  return { content: content + separator + block, name, added: true };
 }
 
 /**
@@ -613,30 +585,6 @@ export function promoteManualOnlyRepo(content: string, name: string): string | n
   return null;
 }
 
-/** Tracker project/team a checkout's `.devintern-code/.env` defaults to, for routing. */
-export function repoDefaultProjectKey(repoEnv: Record<string, string>): string | undefined {
-  return repoEnv.JIRA_DEFAULT_PROJECT_KEY || repoEnv.LINEAR_DEFAULT_TEAM_KEY || undefined;
-}
-
-/**
- * Split a checkout's project env against the workspace env: keys the
- * workspace lacks are `additions` for the shared `.env`; differing values are
- * `conflicts` to keep repo-local (never overwrite a shared value).
- */
-export function splitRepoEnv(
-  repoEnv: Record<string, string>,
-  workspaceEnv: Record<string, string | undefined>,
-): { additions: Record<string, string>; conflicts: Record<string, string> } {
-  const additions: Record<string, string> = {};
-  const conflicts: Record<string, string> = {};
-  for (const [key, value] of Object.entries(repoEnv)) {
-    if (ENV_SHARED_SKIP.has(key)) continue;
-    if (workspaceEnv[key] === undefined) additions[key] = value;
-    else if (workspaceEnv[key] !== value) conflicts[key] = value;
-  }
-  return { additions, conflicts };
-}
-
 export interface WorkerAddRepoOptions {
   log?: WorkspaceLogFn;
   error?: WorkspaceLogFn;
@@ -646,7 +594,7 @@ export interface WorkerAddRepoOptions {
  * Add the repo at `cwd` to the workspace.
  *
  * Idempotent: a repo already present (matched by remote URL) leaves the
- * config untouched; env merging still runs but only ever adds missing keys.
+ * config untouched.
  *
  * @param cwd - Repository checkout to add.
  * @param options - Optional log/error sinks (defaults to console).
@@ -702,23 +650,14 @@ export async function runWorkerAddRepo(
     if (existing.envFile) {
       log(`   Its settings stay in ${join(workspaceDir, existing.envFile)}.`);
     }
-    mergeEnv(workspaceDir, cwd, {}, log);
     return 0;
   }
   if (existing) {
     log(`ℹ️  ${remote} is already in the workspace; config unchanged.`);
-    mergeEnv(workspaceDir, cwd, {}, log);
     return 0;
   }
 
-  // Merge the repo's env: missing keys go to the shared .env; conflicting
-  // values are demoted to this repo's inline [repos.env]. A routing rule is
-  // seeded from the repo's default project key; a 1-repo workspace needs none.
-  const conflicts = mergeEnv(workspaceDir, cwd, {}, log);
-  const projectKey = repoDefaultProjectKey(readRepoEnv(cwd));
-  const appended = appendRepoEntry(existingText, remote, { conflicts, projectKey });
-  const { name, seededProject } = appended;
-  const updated = appended.content;
+  const { name, content: updated } = appendRepoEntry(existingText, remote);
 
   // Validate the result before committing it to disk.
   parseWorkspaceConfig(updated, configPath);
@@ -726,15 +665,7 @@ export async function runWorkerAddRepo(
   loadWorkspaceConfig(configPath);
 
   log(`✅ Added ${remote} as "${name}"`);
-  if (Object.keys(conflicts).length > 0) {
-    log(
-      `   ${Object.keys(conflicts).length} env value(s) differed from the workspace .env and were kept in [repos.env]: ` +
-        Object.keys(conflicts).join(", "),
-    );
-  }
-  if (seededProject) {
-    log(`   Seeded routing rule: project = ${seededProject}`);
-  } else if (isFirstRepo) {
+  if (isFirstRepo) {
     log(
       "   1-repo workspace: every ready task runs here. Add routing rules when you add another repo.",
     );
@@ -805,42 +736,4 @@ export async function ensureWorkspaceAndAddRepo(
     return { ok: false, error: "Could not resolve this repo in the workspace." };
   }
   return { ok: true, workspaceDir, created, repoName };
-}
-
-export function readRepoEnv(cwd: string): Record<string, string> {
-  // Same traversal as tracker setup: `worker init` / `worker add-repo` from a
-  // package subdirectory must still find the repo-root `.devintern-code/.env`.
-  const projectRoot = findProjectRoot({ startDir: cwd });
-  return parseEnvFile(join(projectRoot, ".devintern-code", ".env"));
-}
-
-/**
- * Merge the repo's `.devintern-code/.env` into the workspace `.env`.
- *
- * Missing keys are appended; identical values are skipped; differing values
- * are returned as conflicts for the caller to keep repo-local.
- */
-function mergeEnv(
-  workspaceDir: string,
-  cwd: string,
-  conflicts: Record<string, string>,
-  log: WorkspaceLogFn,
-): Record<string, string> {
-  const repoEnv = readRepoEnv(cwd);
-  const envPath = workspaceEnvPath(workspaceDir);
-  const workspaceEnv = parseEnvFile(envPath);
-
-  const split = splitRepoEnv(repoEnv, workspaceEnv);
-  Object.assign(conflicts, split.conflicts);
-  const additions = Object.entries(split.additions).map(([key, value]) => `${key}=${value}`);
-
-  if (additions.length > 0) {
-    const existing = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
-    const separator = existing.length === 0 || existing.endsWith("\n") ? "" : "\n";
-    writeFileSync(envPath, existing + separator + additions.join("\n") + "\n");
-    log(`   Merged ${additions.length} env key(s) into ${envPath}`);
-  }
-  if (existsSync(envPath)) chmodSync(envPath, 0o600);
-
-  return conflicts;
 }

@@ -6,8 +6,8 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { cliPath } from "../../helpers/fixture-workspace";
 import type { GitHubOfflineWorker } from "../../helpers/github-offline-worker";
 import { addLocalRepo, editToml, enqueue, withFreeWorker } from "../../helpers/public-repos-worker";
@@ -15,6 +15,7 @@ import { PAID } from "../../helpers/signed-in-worker";
 import type { Session } from "../../helpers/signed-in-worker";
 import { automationTable } from "../../helpers/worker";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
@@ -126,15 +127,9 @@ function addScheduledWork(
     ].join("\n"),
   );
   Object.assign(worker.env, tracker.environment());
-  // The sweep runs in the workspace home, so its settings live there.
-  const settingsDir = join(worker.workspaceDir, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    JSON.stringify({
-      jira: { projects: { [tracker.projectKey()]: { storyPointsField: STORY_POINTS_FIELD } } },
-    }),
-  );
+  writeTrackerSettings(worker, "jira", tracker.projectKey(), {
+    storyPointsField: STORY_POINTS_FIELD,
+  });
 }
 
 cliTest(

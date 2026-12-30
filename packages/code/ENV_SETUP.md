@@ -33,20 +33,13 @@ To obtain credentials:
 
 Card IDs can be passed as a short link (e.g. `4uWKPOTv`), a full card URL (e.g. `https://trello.com/c/4uWKPOTv/card-slug`), or a 24-character hex ID. The short link appears in the card URL: `https://trello.com/c/4uWKPOTv/...`.
 
-Configure status transitions in `.devintern-code/settings.json` using the board ID as the project key:
+Configure status transitions in `~/.devintern/workspace.toml` using the board ID as the project key:
 
-```json
-{
-  "trello": {
-    "projects": {
-      "your-board-id": {
-        "inProgressStatus": "Doing",
-        "todoStatus": "To Do",
-        "prStatus": "In Review"
-      }
-    }
-  }
-}
+```toml
+[trackers.trello.projects.your-board-id]
+in_progress_status = "Doing"
+todo_status = "To Do"
+pr_status = "In Review"
 ```
 
 ## Optional Environment Variables (GitHub / PR Integration)

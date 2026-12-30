@@ -48,7 +48,6 @@ import {
   workspaceEnvPath,
 } from "../workspace/paths";
 import {
-  copyProjectSessionToWorkspace,
   currentUser,
   licenseStep,
   relayStep,
@@ -390,14 +389,6 @@ async function workspaceStep(run: SetupRun): Promise<boolean> {
   }
 
   ensureWorkspaceCodeState(run.workspaceDir);
-  try {
-    if (copyProjectSessionToWorkspace(run.projectRoot, run.workspaceDir)) {
-      run.log("🔑 Reused this project's sign-in for the worker workspace.");
-    }
-  } catch (error) {
-    run.log(`⚠️  Could not copy the project sign-in: ${(error as Error).message}`);
-    run.log("   Run `devintern worker login` to sign in for the workspace.");
-  }
   return true;
 }
 
@@ -737,7 +728,6 @@ async function saveStep(run: SetupRun): Promise<boolean> {
     report.filesWritten = applied.filesWritten;
     report.repo = applied.repo;
     for (const file of applied.filesWritten) log(`💾 Wrote ${file}`);
-    if (applied.seededProject) log(`   Seeded routing rule: project = ${applied.seededProject}`);
   }
   // Report the token only once the workspace `.env` holds it: a run that
   // refuses to update an existing workspace must not claim a token was saved.

@@ -45,7 +45,6 @@ import { runWorkerInitSteps } from "./worker-init-steps";
 export { renderLaunchdPlist, renderSystemdUnit } from "../worker/service";
 export {
   checkWorkerEntitlement,
-  copyProjectSessionToWorkspace,
   workerAuthSessionPath,
   workspaceGitHubRepos,
 } from "./worker-init-activation";

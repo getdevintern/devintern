@@ -38,14 +38,12 @@ devintern init
 
 In a terminal, `init` first asks how you want to run tickets: **1) Automatically with a worker** (the default) runs the same wizard as `devintern worker init`; **2) By hand from this terminal** sets up manual runs as described below. With `--yes` or piped input it sets up manual runs without asking.
 
-For manual runs, `init` writes the repository's settings to `~/.devintern/env/<repo>.env` and registers the repository in `~/.devintern/workspace.toml` as a `manual_only` entry, so a worker skips it. Nothing is written into your checkout: there is no `.devintern-code/` folder, no `.env.example` or `settings.json`, and no `.gitignore` change.
+For manual runs, `init` writes the repository's settings to `~/.devintern/env/<repo>.env` and registers the repository in `~/.devintern/workspace.toml` as a `manual_only` entry, so a worker skips it. Nothing is written into your checkout: there is no `.env.example` or `settings.json`, and no `.gitignore` change.
 
 After running `init`:
 
 1. Edit `~/.devintern/env/<repo>.env` with your tracker credentials (with `--yes` or piped input, `init` writes a commented template to fill in)
 2. (Optional) Set status transitions and the story-points field under `[trackers.<tracker>.projects.<KEY>]` in `~/.devintern/workspace.toml`
-
-A repository that still has a `.devintern-code/` folder from an older release is migrated automatically the first time it runs; see [Moving from `.devintern-code/`](../../docs/code/configuration.md#moving-from-devintern-code).
 
 ### Manual Environment File Setup
 
@@ -81,86 +79,27 @@ EOF
 The tool searches for `.env` files in the following order:
 
 1. **Custom path** (if specified with `--env-file`)
-2. **Project-specific** (`.devintern-code/.env` - recommended)
-3. **Current working directory** (`.env`)
-4. **User home directory** (`~/.env`)
-5. **Tool installation directory**
+2. **Current working directory and its parents** (`.env`, up to the git root)
+3. **User home directory** (`~/.env`)
+4. **Tool installation directory**
 
 ## Project Settings Configuration
 
-The `settings.json` file supports tracker-specific sections so you can prepare configurations for any supported task tracker, even before full client support lands in `@devintern/code`.
+Set status names and the story-points field per tracker project under `[trackers]` in `~/.devintern/workspace.toml`:
 
-### Supported Trackers
+```toml
+[trackers.jira.projects.PROJ]
+in_progress_status = "In Progress"
+todo_status = "To Do"
+pr_status = "In Review"
+story_points_field = "customfield_10016"
 
-- **Jira** (`jira`)
-- **Linear** (`linear`)
-- **Trello** (`trello`)
-- **Azure DevOps** (`azure-devops`)
-- **Asana** (`asana`)
-- **GitHub Issues** (`github`)
-- **Markdown** (`markdown`)
-
-### Example `settings.json`
-
-```json
-{
-  "jira": {
-    "projects": {
-      "PROJ": {
-        "inProgressStatus": "In Progress",
-        "todoStatus": "To Do",
-        "prStatus": "In Review",
-        "storyPointsField": "customfield_10016"
-      }
-    }
-  },
-  "linear": {
-    "projects": {
-      "ENG": {
-        "inProgressStatus": "In Progress",
-        "todoStatus": "Backlog",
-        "prStatus": "In Review"
-      }
-    }
-  },
-  "trello": {
-    "projects": {
-      "BOARD": {
-        "inProgressStatus": "Doing",
-        "todoStatus": "To Do",
-        "prStatus": "Code Review"
-      }
-    }
-  },
-  "github": {
-    "projects": {
-      "REPO": {
-        "inProgressStatus": "in progress",
-        "todoStatus": "todo",
-        "prStatus": "in review"
-      }
-    }
-  }
-}
+[trackers.github.projects."acme/web"]
+in_progress_status = "in progress"
+pr_status = "in review"
 ```
 
-### Backward Compatibility
-
-Existing Jira-only `settings.json` files using the legacy top-level `projects` key continue to work:
-
-```json
-{
-  "projects": {
-    "PROJ": {
-      "inProgressStatus": "In Progress",
-      "todoStatus": "To Do",
-      "prStatus": "In Review"
-    }
-  }
-}
-```
-
-The tool automatically resolves the correct configuration based on the `TASK_TRACKER` environment variable (default: `jira`).
+Trackers are `jira`, `linear`, `trello`, `azure-devops`, `asana`, `github`, `gitlab`, and `markdown`. The section for the active `TASK_TRACKER` (default: `jira`) is used. See [Tracker status settings](../../docs/code/advanced-settings.md#tracker-status-settings).
 
 ### Global Environment Variables
 

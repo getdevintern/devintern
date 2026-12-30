@@ -6,12 +6,9 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import {
-  baseWorktreePath,
-  migrateWorkspaceTrackerSettings,
   recoverOrphanedWorkspaceRuns,
   scheduleOrphanPickups,
 } from "../src/lib/workspace/worker-startup-recovery";
-import { loadWorkspaceTrackerSettings } from "../src/lib/workspace/tracker-settings";
 import { startInjectedTaskSweeper } from "../src/lib/workspace/worker-maintenance";
 import { workspaceHasStartupWork } from "../src/lib/workspace/startup-work";
 import {
@@ -105,13 +102,8 @@ describe("recoverOrphanedWorkspaceRuns", () => {
       `orphan-workspace-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     );
     const baseWorktree = join(workspaceDir, "worktrees", "web-app", BASE_WORKTREE_NAME);
-    mkdirSync(join(baseWorktree, ".devintern-code"), { recursive: true });
-    writeFileSync(
-      join(baseWorktree, ".devintern-code", "settings.json"),
-      JSON.stringify({
-        jira: { projects: { PROJ: { inProgressStatus: "In Progress", todoStatus: "To Do" } } },
-      }),
-    );
+    mkdirSync(baseWorktree, { recursive: true });
+    writeFileSync(join(baseWorktree, "README.md"), "# Fixture\n");
     dbPath = join(workspaceDir, "state", "queue.db");
     store = new RunStore(dbPath);
   });
@@ -172,22 +164,6 @@ describe("recoverOrphanedWorkspaceRuns", () => {
     process.env = { ...savedEnv };
     store.close();
     rmSync(workspaceDir, { recursive: true, force: true });
-  });
-
-  test("the tracker settings migration copies a base worktree's settings.json into workspace.toml", () => {
-    expect(baseWorktreePath(workspaceDir, "web-app")).toBe(
-      join(workspaceDir, "worktrees", "web-app", BASE_WORKTREE_NAME),
-    );
-    writeFileSync(
-      join(workspaceDir, "workspace.toml"),
-      '[defaults]\ntracker = "jira"\n\n[[repos]]\nname = "web-app"\nremote = "https://github.com/acme/web-app.git"\n',
-    );
-    migrateWorkspaceTrackerSettings(workspaceConfig(), workspaceDir);
-    const settings = loadWorkspaceTrackerSettings(workspaceDir);
-    expect(settings?.jira?.projects?.PROJ).toMatchObject({
-      inProgressStatus: "In Progress",
-      todoStatus: "To Do",
-    });
   });
 
   test("reaps orphans and degrades to reap-only when tracker credentials are missing", async () => {

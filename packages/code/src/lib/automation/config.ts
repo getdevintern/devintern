@@ -1,9 +1,4 @@
-import { existsSync } from "fs";
-import { join } from "path";
-
 import { CronExpressionParser } from "cron-parser";
-
-import { resolveProjectConfigDir } from "../config/config-dir";
 
 import { parseAgentSelection } from "../agent/selection";
 import type { AgentSelection } from "../agent/selection";
@@ -348,21 +343,4 @@ export function automationTaskArgs(
   }
   if (!args.includes("--skip-clarity-check")) args.push("--skip-clarity-check");
   return args;
-}
-
-/**
- * Warn when the project still has a `.devintern-code/automations.toml`.
- *
- * That file is no longer read: automations are configured as
- * `[[automations]]` in the workspace's `workspace.toml`.
- *
- * @param startDir - Directory to search for the project config from
- * @returns Whether a warning was printed
- */
-export function warnIgnoredProjectAutomations(startDir: string = process.cwd()): boolean {
-  const path = join(resolveProjectConfigDir(startDir), "automations.toml");
-  if (!existsSync(path)) return false;
-  console.warn(`⚠️  Ignoring ${path}: automations are no longer read from the project.`);
-  console.warn("   Move its [[automations]] entries to ~/.devintern/workspace.toml.");
-  return true;
 }

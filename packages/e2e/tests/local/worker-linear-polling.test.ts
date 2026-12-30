@@ -27,15 +27,13 @@
  */
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { checkedCommand } from "../../helpers/process";
+import { existsSync } from "node:fs";
 import { IMPLEMENTATION_COMMENT_MARKER } from "../../helpers/tracker-lifecycle";
-import { buildTrackerSettings } from "../../helpers/tracker-scenario";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import type { WorkerFixtureOptions } from "../../helpers/worker";
 import { FakeLinearTracker } from "../../providers/fake-linear";
 import type { FakeLinearSearchRequest } from "../../providers/fake-linear";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const POLL_INTERVAL_SECONDS = 1;
 /** Idle ticks observed per quiet window: enough to prove no re-run. */
@@ -101,35 +99,16 @@ function diagnostics(worker: WorkerFixture, tracker: FakeLinearTracker, detail =
 }
 
 /**
- * Commit the Linear workflow-state names to the seeded repo.
- *
- * The task child reads `.devintern-code/settings.json` from its worktree cwd,
- * so the file must travel with the repository, as it does in production.
+ * Write the Linear workflow-state names to `[trackers]` in `workspace.toml`.
  * `prStatus` equals `inProgressStatus` because the local bare remote cannot
  * produce a PR that would trigger a separate post-PR transition.
  */
-async function commitLinearSettings(
-  worker: WorkerFixture,
-  tracker: FakeLinearTracker,
-): Promise<void> {
-  const settingsDir = join(worker.seed, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      buildTrackerSettings("linear", tracker.projectKey(), {
-        todoStatus: tracker.statuses.todo,
-        inProgressStatus: tracker.statuses.inProgress,
-        prStatus: tracker.statuses.inProgress,
-      }),
-      null,
-      2,
-    )}\n`,
-  );
-  const git = (...args: string[]) => checkedCommand(["git", ...args], worker.seed, worker.env);
-  await git("add", "-f", ".devintern-code/settings.json");
-  await git("commit", "-m", "Configure Linear workflow states");
-  await git("push", "origin", worker.baseBranch);
+function writeLinearSettings(worker: WorkerFixture, tracker: FakeLinearTracker): void {
+  writeTrackerSettings(worker, "linear", tracker.projectKey(), {
+    todoStatus: tracker.statuses.todo,
+    inProgressStatus: tracker.statuses.inProgress,
+    prStatus: tracker.statuses.inProgress,
+  });
 }
 
 /** Status-based IssueFilter: the team's ready (`Todo`) issues only. */
@@ -326,7 +305,7 @@ test.skipIf(!existsSync(cliPath))(
       const decoyStamp = tracker.updatedAt(decoy.key);
 
       await worker.prepare();
-      await commitLinearSettings(worker, tracker);
+      writeLinearSettings(worker, tracker);
       worker.start();
       await worker.waitForReady();
       await worker.waitForOutput(/Polling linear every 1s/, 10_000, "the Linear poller to start");

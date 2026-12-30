@@ -69,8 +69,6 @@ async function runWithOverrides(locations: Location[], extra = "") {
     return {
       exitCode: result.exitCode,
       output,
-      projectDir: join(run.root, LOCATIONS.PROJECT),
-      workspacePrompts: join(run.root, LOCATIONS.WORKSPACE),
       markers: run.agentInvocations().map((invocation) => invocation.promptMarkers ?? []),
       prompts: existsSync(promptFile) ? readFileSync(promptFile, "utf8") : "",
       records: run.runRecords(),
@@ -109,7 +107,6 @@ for (const { name, locations, used } of [
       expect(run.exitCode, run.output).toBe(0);
       // The clarity check, then the implementation, whose prompt has no override.
       expect(run.markers).toEqual([[marker(used)], []]);
-      expect(run.output).not.toContain("Ignoring prompt overrides");
       expect(run.taskBranch).toBeString();
     },
     AGENT_TEST_TIMEOUT_MS,
@@ -117,14 +114,12 @@ for (const { name, locations, used } of [
 }
 
 cliTest(
-  "a prompt inside the project checkout is reported and not used",
+  "a prompt inside the project checkout is not used",
   async () => {
     const run = await runWithOverrides(["PROJECT"]);
     expect(run.exitCode, run.output).toBe(0);
     expect(run.markers).toEqual([[], []]);
     expect(run.prompts).toContain(BUNDLED_HEADING);
-    expect(run.output).toContain(`Ignoring prompt overrides in ${run.projectDir}`);
-    expect(run.output).toContain(`Move them to ${run.workspacePrompts}/`);
   },
   AGENT_TEST_TIMEOUT_MS,
 );

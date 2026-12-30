@@ -5,7 +5,7 @@ description: "Fetch Linear issues, move workflow states, implement with your cod
 section: "Automation"
 order: 5
 sidebarHidden: true
-dateModified: 2026-12-08
+dateModified: 2026-12-24
 tags: ["linear", "devintern/code", "integration"]
 ---
 
@@ -68,7 +68,7 @@ Choose **Paste an API key** in the wizard, or set `LINEAR_API_KEY` for `--non-in
 | ------------------------- | ------------- | ------------------------------------------------------------------------------------- |
 | `TASK_TRACKER`            | Yes           | `linear`                                                                              |
 | `LINEAR_API_KEY`          | Without OAuth | Personal API key (`lin_api_...`)                                                      |
-| `LINEAR_DEFAULT_TEAM_KEY` | No            | Default team key (e.g. `ENG`); `devintern worker init` uses it to seed a routing rule |
+| `LINEAR_DEFAULT_TEAM_KEY` | No            | Default team key (e.g. `ENG`) |
 
 ## Run a task
 

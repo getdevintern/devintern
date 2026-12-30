@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkedCommand } from "../../helpers/process";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import type { WorkerAutomationSchedule } from "../../helpers/worker";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { writeTrackerSettings } from "../../helpers/tracker-settings";
 
 const STORY_POINTS_FIELD = "customfield_10016";
 const ESTIMATION_COMMENT_MARKER = "Automated Story Points Estimation";
@@ -26,16 +27,7 @@ const HOUR_MS = 60 * 60 * 1000;
  * settings file lives there rather than in the git checkout.
  */
 function writeEstimationSettings(worker: WorkerFixture, projectKey: string): void {
-  const settingsDir = join(worker.workspaceDir, ".devintern-code");
-  mkdirSync(settingsDir, { recursive: true });
-  writeFileSync(
-    join(settingsDir, "settings.json"),
-    `${JSON.stringify(
-      { jira: { projects: { [projectKey]: { storyPointsField: STORY_POINTS_FIELD } } } },
-      null,
-      2,
-    )}\n`,
-  );
+  writeTrackerSettings(worker, "jira", projectKey, { storyPointsField: STORY_POINTS_FIELD });
 }
 
 function scheduleRow(

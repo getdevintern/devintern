@@ -146,8 +146,6 @@ export async function runDashboardCommand(args: string[]): Promise<void> {
         automationWorkspaceDir,
       )
     : undefined;
-  const { warnIgnoredProjectAutomations } = await import("../automation/config");
-  warnIgnoredProjectAutomations();
   let server: ReturnType<typeof startDashboardServer>;
   try {
     server = startDashboardServer({

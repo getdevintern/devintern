@@ -17,7 +17,6 @@ import { isWorkerSubprocess } from "../config/config-dir";
 import { parseEnvFile } from "../workspace/env";
 import { applyManualWorkspaceRun, findWorkspaceRepoForCheckout } from "../workspace/manual-run";
 import type { ManualWorkspaceRun } from "../workspace/manual-run";
-import { migrateLegacyCheckout } from "../workspace/migrate-checkout";
 import { workspaceConfigPath, workspaceEnvPath } from "../workspace/paths";
 
 /** Subcommands that, like task runs, take a registered checkout's settings from the workspace. */
@@ -50,24 +49,19 @@ export async function exposeProjectEnv(argv: readonly string[]): Promise<void> {
  *
  * @param options.envFile - Explicit `--env-file`; stays the only source of
  *                          credentials and tracker settings.
- * @param options.migrate - Move a legacy `.devintern-code/` checkout into the
- *                          workspace first, and create or migrate the
- *                          workspace's `state/code/`. Both write files, so
- *                          read-only commands (`doctor`, `sandbox`) leave it
- *                          off and never touch the workspace.
+ * @param options.ensureState - Create the workspace's `state/code/`. Read-only
+ *                              commands (`doctor`, `sandbox`) leave it off and
+ *                              never touch the workspace.
  * @returns The workspace repo the checkout belongs to, or null when unregistered
  */
 export async function bootstrapCheckoutEnv(
-  options: { envFile?: string; migrate?: boolean } = {},
+  options: { envFile?: string; ensureState?: boolean } = {},
 ): Promise<ManualWorkspaceRun | null> {
-  const run = await withoutAutoloadedEnv(async () => {
-    if (options.migrate) await migrateLegacyCheckout();
-    return findWorkspaceRepoForCheckout();
-  });
+  const run = await withoutAutoloadedEnv(() => findWorkspaceRepoForCheckout());
   if (run) {
     applyManualWorkspaceRun(run, {
       runtimeOnly: Boolean(options.envFile),
-      ensureState: Boolean(options.migrate),
+      ensureState: Boolean(options.ensureState),
     });
   }
   loadEnvironment(options.envFile, { skipProjectEnv: Boolean(run) });

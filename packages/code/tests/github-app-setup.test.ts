@@ -34,7 +34,7 @@ describe("github-app-setup", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test("stores workspace pairings in state/code and reads the legacy copy until moved", () => {
+  test("stores workspace pairings in state/code and never reads a legacy copy", () => {
     const workspace = path.join(tempDir, "workspace");
     const legacy = path.join(workspace, ".devintern-code");
     mkdirSync(legacy, { recursive: true });
@@ -43,15 +43,12 @@ describe("github-app-setup", () => {
       path.join(legacy, "github-app.json"),
       JSON.stringify({ repositories: [{ repo: "acme/api", enabled: true }] }),
     );
-    expect(loadGitHubAppRecord(workspace, "acme/api")?.enabled).toBe(true);
+    expect(loadGitHubAppRecord(workspace, "acme/api")).toBeNull();
 
     saveGitHubAppRecord({ repo: "acme/web", enabled: true }, workspace);
     const current = path.join(workspace, "state", "code", "github-app.json");
     expect(existsSync(current)).toBe(true);
-    expect(loadGitHubAppRecords(workspace).map((record) => record.repo)).toEqual([
-      "acme/api",
-      "acme/web",
-    ]);
+    expect(loadGitHubAppRecords(workspace).map((record) => record.repo)).toEqual(["acme/web"]);
   });
 
   test("saves and reloads an enabled pairing record", () => {
