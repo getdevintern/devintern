@@ -341,13 +341,6 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: `unknown` between detecting a conflict and starting its run, `unknown` during the check after the push, and `unknown` on a PR whose attempts are used up. How long GitHub really stays `unknown` is not exercised. Live behavior is unproven: a fake cannot detect a change in GitHub's real mergeability, comment or ref answers, and the agent is deterministic.
 - Last reviewed: 2026-12-28
 
-## Backlog
-
-Priority numbers are the global ranking from the
-[index](../coverage-matrix.md#priority-backlog); lower runs first.
-
-- Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
-
 ### GitHub: a PR's own Jest failure is repaired while the base branch is red (`e2e-code-host-github-ci-own-jest-failure-red-base`)
 
 - Surface: External dependency: source control
@@ -363,6 +356,13 @@ Priority numbers are the global ranking from the
 - Evidence: `tests/local/worker-github-ci-own-failure.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `ci_failure_fix = true` against `providers/fake-github-base-ci.ts`. The base tip and two agent PRs fail the job `verify` with a modeled `go test` log. A PR with the base's failure plus one more failing test, or with a different failing test, gets one CI-repair run and a pushed fix while the base is still red. A PR with only the base's failure (other duration, line position and passed count) gets one "also fails on the base branch" line, no repair and no push.
 - Missing: Real GitHub is not exercised. The logs are modeled, so drift in Go or GitHub Actions output is not detected. Not covered: compile errors, `gotestsum`, subtests, panics, and several failed jobs.
 - Last reviewed: 2026-12-30
+
+## Backlog
+
+Priority numbers are the global ranking from the
+[index](../coverage-matrix.md#priority-backlog); lower runs first.
+
+- Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
 
 ## Test notes
 
@@ -485,4 +485,4 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000
 
 Four cases, Jest and `go test` times two kinds of own failure. Each opens two agent PRs, makes the base tip fail, and asserts that only the PR with a failure of its own is repaired while the other is held over further CI polls. The "different failing test" cases have the same failed totals and failing file or package as the base, so only the test name tells the logs apart. The logs are written in the test, modeled on Jest, Go and GitHub Actions output; they cannot detect drift in those formats.
 
-Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-github-ci-own-failure.test.ts` from `packages/e2e` (about 40 s). Prerequisites: none beyond the built CLI; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.
+Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-github-ci-own-failure.test.ts` from `packages/e2e` (about 40 s on an idle machine, a few minutes under load). Prerequisites: none beyond the built CLI; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.
