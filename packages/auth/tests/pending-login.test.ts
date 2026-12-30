@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { completePendingLogin, loginWithOAuth, startPendingLogin } from "../src/index";
+import { completePendingLogin, loginWithEmail, loginWithOAuth, startPendingLogin } from "../src/index";
 import { hashConfirmationCode } from "../src/hand-off";
 import {
   PENDING_LOGIN_TTL_MS,
@@ -25,6 +25,8 @@ interface FakeRequest {
 }
 let requests: FakeRequest[] = [];
 let exchangeOk = true;
+/** Accept the token exchange and never answer it. */
+let exchangeSilent = false;
 /** Results the browser left on the devintern.com hand-off page, by id. */
 let handOffs = new Map<string, { code: string } | { error: string }>();
 let pickups: string[] = [];
@@ -51,6 +53,7 @@ beforeAll(() => {
       requests.push({ path: `${url.pathname}${url.search}`, body });
       if (url.pathname === "/auth/v1/otp") return Response.json({});
       if (url.pathname === "/auth/v1/token") {
+        if (exchangeSilent) return new Promise<Response>(() => {});
         if (!exchangeOk) {
           return Response.json(
             { code: "flow_state_not_found", msg: "invalid flow state, no valid flow state found" },
@@ -90,6 +93,7 @@ let H: { handOff: { callbackUrl: string; pickupUrl: string; intervalMs: number }
 beforeEach(() => {
   requests = [];
   exchangeOk = true;
+  exchangeSilent = false;
   handOffs = new Map();
   pickups = [];
   H = {
@@ -423,6 +427,27 @@ describe("completePendingLogin", () => {
     expect((error as Error).message).toContain("invalid flow state");
     expect(existsSync(config.sessionFilePath)).toBe(false);
   });
+
+  test("an exchange the server never answers fails within the limit and can be retried", async () => {
+    await startPendingLogin(config, { method: "github" }, H);
+    const saved = readFileSync(pendingLoginPath(config), "utf8");
+    exchangeSilent = true;
+    const startedAt = performance.now();
+    const error = await completePendingLogin(
+      { ...config, requestTimeoutMs: 100 },
+      landed("code=abc-123"),
+    ).catch((e: unknown) => e);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect((error as PendingLoginError).code).toBe("exchange-failed");
+    expect((error as Error).message).toContain("timed out");
+    expect(readFileSync(pendingLoginPath(config), "utf8")).toBe(saved);
+    expect(existsSync(config.sessionFilePath)).toBe(false);
+
+    exchangeSilent = false;
+    expect(await completePendingLogin(config, landed("code=abc-123"))).toMatchObject({
+      id: "user-1",
+    });
+  });
 });
 
 describe("readPendingLogin", () => {
@@ -510,6 +535,43 @@ describe("loginWithOAuth", () => {
       handOff: H.handOff,
     }).catch((e: unknown) => e);
     expect((error as Error).message).toContain("User denied");
+    expect(existsSync(config.sessionFilePath)).toBe(false);
+  });
+});
+
+describe("loginWithEmail", () => {
+  /** Hooks whose "browser" opens the emailed link right away. */
+  function emailHooks() {
+    return {
+      onStatus: () => {},
+      acceptPastedCallback: false,
+      openUrl: async (url: string) => {
+        const redirect = new URL(new URL(url).searchParams.get("redirect_to")!);
+        handOffs.set(redirect.searchParams.get("id")!, { code: "emailed" });
+      },
+      handOff: H.handOff,
+    };
+  }
+
+  test("exchanges the emailed link's code and saves the session", async () => {
+    const user = await loginWithEmail(config, "me@example.com", emailHooks());
+    expect(user).toMatchObject({ id: "user-1" });
+    const token = requests.find((r) => r.path.startsWith("/auth/v1/token"))!;
+    expect(token.body.auth_code).toBe("emailed");
+    expect(existsSync(config.sessionFilePath)).toBe(true);
+  });
+
+  test("an exchange the server never answers fails within the limit", async () => {
+    exchangeSilent = true;
+    const startedAt = performance.now();
+    const error = await loginWithEmail(
+      { ...config, requestTimeoutMs: 100 },
+      "me@example.com",
+      emailHooks(),
+    ).catch((e: unknown) => e);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("timed out");
     expect(existsSync(config.sessionFilePath)).toBe(false);
   });
 });
