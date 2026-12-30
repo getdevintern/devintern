@@ -100,19 +100,50 @@ function isInstallation(value: unknown): value is SentryInstallation {
   );
 }
 
-/** Every stored installation; empty when there is no readable file. */
-export function loadSentryInstallations(workspaceDir: string): SentryInstallation[] {
+/**
+ * The stored installations, and why the file cannot be trusted to list them
+ * all. A missing file has no problem. The problem never quotes the file.
+ */
+export function readSentryInstallations(workspaceDir: string): {
+  installations: SentryInstallation[];
+  problem?: { kind: "unreadable" | "invalid"; reason: string };
+} {
+  const invalid = (reason: string, installations: SentryInstallation[] = []) => ({
+    installations,
+    problem: { kind: "invalid" as const, reason },
+  });
+  let text: string;
   try {
-    const data = JSON.parse(readFileSync(sentryCredentialPath(workspaceDir), "utf8")) as {
-      version?: unknown;
-      installations?: unknown;
+    text = readFileSync(sentryCredentialPath(workspaceDir), "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+    if (code === "ENOENT") return { installations: [] };
+    return {
+      installations: [],
+      problem: { kind: "unreadable", reason: `it could not be read (${code})` },
     };
-    return data.version === 1 && Array.isArray(data.installations)
-      ? data.installations.filter(isInstallation)
-      : [];
-  } catch {
-    return [];
   }
+  let data: { version?: unknown; installations?: unknown } | null;
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    // The parser's message can quote the file, which holds tokens.
+    return invalid("it is not valid JSON");
+  }
+  if (data?.version !== 1 || !Array.isArray(data.installations)) {
+    return invalid("it is not in the expected format");
+  }
+  const entries: unknown[] = data.installations;
+  const installations = entries.filter(isInstallation);
+  const broken = entries.length - installations.length;
+  return broken === 0
+    ? { installations }
+    : invalid(`${broken} of its ${entries.length} entries cannot be used`, installations);
+}
+
+/** Every usable stored installation; empty when there is no readable file. */
+export function loadSentryInstallations(workspaceDir: string): SentryInstallation[] {
+  return readSentryInstallations(workspaceDir).installations;
 }
 
 /** The installation for an organization slug (case-insensitive). */

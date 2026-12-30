@@ -20,6 +20,7 @@ import type { ParsedConnectArgs } from "./worker-connect";
 import type { ConnectNextStep, ConnectTargetJson } from "./worker-connect-json";
 import {
   failMonitorConnect,
+  hasSentryEnvToken,
   requireMonitorSignIn,
   resolveMonitorRepo,
 } from "./worker-connect-monitor";
@@ -319,7 +320,7 @@ export async function runSentryConnectTarget(context: MonitorConnectContext): Pr
     parsed.claim !== undefined || parsed.noWait || parsed.status || parsed.takeover;
   const wantsToken =
     parsed.token || parsed.envFile !== undefined || !isSentryCloudUrl(parsed.sentryUrl);
-  const envToken = Boolean((deps.env ?? process.env).SENTRY_AUTH_TOKEN?.trim());
+  const envToken = hasSentryEnvToken(context);
   const unknownRepo = parsed.repo && !context.config.repos.some((r) => r.name === parsed.repo);
   // The token flow reports a mistyped --repo before any question or relay request
   // (the integration flags check it themselves).

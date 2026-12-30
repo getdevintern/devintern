@@ -29,6 +29,11 @@ export async function resolveMonitorRepo({
     : undefined;
 }
 
+/** Whether `SENTRY_AUTH_TOKEN` is set, which makes a plain `connect sentry` use the auth token flow. */
+export function hasSentryEnvToken({ deps }: MonitorConnectContext): boolean {
+  return Boolean((deps.env ?? process.env).SENTRY_AUTH_TOKEN?.trim());
+}
+
 /** Print a failure, record its `--json` document, and return the exit code. */
 export function failMonitorConnect(
   context: MonitorConnectContext,
@@ -46,11 +51,17 @@ export function failMonitorConnect(
   return 1;
 }
 
-/** Say that the run needs a DevIntern sign-in, record its `--json` step, and return exit code 2. */
+/**
+ * Say that the run needs a DevIntern sign-in, record its `--json` step, and return exit code 2.
+ *
+ * @param failure.retryCommand - What to run after signing in, when that is not connecting again
+ */
 export function requireMonitorSignIn(
   context: MonitorConnectContext,
-  failure: { error: string; message: string },
+  failure: { error: string; message: string; retryCommand?: string },
 ): number {
+  const { retryCommand } = failure;
+  const retry = retryCommand ? `run \`${retryCommand}\`` : "run connect again";
   console.error(`❌ ${failure.message}`);
   context.deps.sink?.docs.push({
     target: context.parsed.target,
@@ -60,7 +71,7 @@ export function requireMonitorSignIn(
     nextSteps: [
       {
         id: "sign-in",
-        message: `Sign in first, then run connect again. Other methods: ${OTHER_LOGIN_METHODS}`,
+        message: `Sign in first, then ${retry}. Other methods: ${OTHER_LOGIN_METHODS}`,
         command: `devintern worker login${context.workspaceSuffix} github --no-wait --json`,
       },
     ],
