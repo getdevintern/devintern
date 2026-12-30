@@ -180,7 +180,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Surface: `devintern worker` surface
 - Status: `default`
 - Evidence: `tests/local/worker-linear-poll-errors.test.ts` (`bun test tests/local/worker-linear-poll-errors.test.ts`)
-- Missing: Live Linear error shapes (the fake models them, so provider drift goes undetected); a real HTTPS proxy refusing the tunnel; retry backoff and `Retry-After` waits (retries are off in the test).
+- Missing: Live Linear error shapes (the fake models them, so provider drift goes undetected); a real HTTPS proxy refusing the tunnel; retry backoff without a `Retry-After` header (`Retry-After` waits are the `e2e-tracker-linear-long-retry-after` and `e2e-tracker-linear-short-retry-after` rows).
 - Last reviewed: 2026-12-27
 
 ### Linear worker: second page of a poll fails (gap `e2e-tracker-linear-partial-page-error`)
@@ -190,6 +190,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Evidence: none. `LinearClient.searchIssues` (`packages/task-trackers/src/clients/linear.ts`) sends one `issues(filter, first: 50)` query without `after` or `pageInfo`, so a poll has no second page to fail.
 - Missing: Everything in the gap. Prerequisite: the product pages the issue search. Until then, a poll reads at most the first 50 matches.
 - Last reviewed: 2026-12-27
+
+### Linear worker: a `Retry-After` above 60 seconds fails the poll at once (gap `e2e-tracker-linear-long-retry-after`)
+
+- Surface: `devintern worker` surface; External dependency: Linear API rate limiting
+- Status: `default`
+- Evidence: `tests/local/worker-linear-poll-errors.test.ts` (`bun test --timeout 30000 tests/local/worker-linear-poll-errors.test.ts`)
+- Missing: Linear's real rate-limit status, body and headers (modeled, so drift goes undetected); the exact 60-second boundary (unit-tested only); a long wait on a mutation or an issue read; the same limit through the Trello, Jira, GitHub and GitLab clients.
+- Last reviewed: 2026-12-30
+
+### Linear worker: a short `Retry-After` is waited out and the poll succeeds (gap `e2e-tracker-linear-short-retry-after`)
+
+- Surface: `devintern worker` surface; External dependency: Linear API rate limiting
+- Status: `default`
+- Evidence: `tests/local/worker-linear-poll-errors.test.ts` (`bun test --timeout 30000 tests/local/worker-linear-poll-errors.test.ts`)
+- Missing: Linear's real rate-limit status, body and headers (modeled, so drift goes undetected); the HTTP-date form of a short wait; a short wait repeated until the retries run out.
+- Last reviewed: 2026-12-30
 
 ## Tracker plan status
 
@@ -327,11 +343,22 @@ case proves:
 - after recovery the new issue runs once, the earlier one (which still matches
   the query) does not run again, and the cursor advances.
 
-The daemon runs with `DEVINTERN_FETCH_MAX_RETRIES=0` and a refusing recording
-proxy that must see no request. Prerequisites: Git and a built CLI
+These four run with `DEVINTERN_FETCH_MAX_RETRIES=0`. The other cases leave it
+unset, so the default retries are active:
+
+- a 429 with `Retry-After: 3600`, and one with an HTTP date an hour ahead, pass
+  the same checks as above. Each answered search also logs its own failed tick,
+  so nothing is waited on or retried;
+- one 429 with `Retry-After: 2`: the same search arrives again no earlier than
+  about 2 seconds later, no tick fails, and the issue that became ready runs
+  once.
+
+Linear's real rate-limit status, body and headers are modeled by the fake, so
+these tests cannot detect drift. Every case uses a refusing recording proxy
+that must see no request. Prerequisites: Git and a built CLI
 (`bun run --filter @getdevintern/code build`); the tests skip without it. Run
-with `bun test tests/local/worker-linear-poll-errors.test.ts` from
-`packages/e2e`.
+with `bun test --timeout 30000 tests/local/worker-linear-poll-errors.test.ts`
+from `packages/e2e`.
 
 ### Linear `--estimate`
 
