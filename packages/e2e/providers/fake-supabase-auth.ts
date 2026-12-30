@@ -13,7 +13,8 @@
  * sign-in (`grant_type=pkce`) works for the one code armed with {@link
  * FakeSupabaseAuth.allowCodeExchange}, and only with the verifier of its
  * challenge when one was given. A sign-out (`POST /auth/v1/logout`) revokes the
- * accepted access token. Pair it with
+ * accepted access token. {@link FakeSupabaseAuth.stallRefresh} makes the
+ * refresh route accept requests and never answer them. Pair it with
  * `helpers/supabase-redirect-preload.cjs`, which sends the CLI's hardcoded
  * Supabase origin here.
  *
@@ -85,6 +86,8 @@ export class FakeSupabaseAuth {
   private refresh: FakeSupabaseRefresh | undefined;
   private exchange: ({ code: string } & FakeSupabaseCodeExchange) | undefined;
   private signedOut = false;
+  private refreshStalled = false;
+  private readonly held = new Set<() => void>();
 
   constructor(private accessToken: string) {
     this.server = this.listen(0);
@@ -101,13 +104,22 @@ export class FakeSupabaseAuth {
     this.exchange = { code, ...options };
   }
 
+  /**
+   * While `stalled`, refresh requests are logged and left unanswered, and the
+   * armed refresh stays unspent.
+   */
+  stallRefresh(stalled: boolean): void {
+    this.refreshStalled = stalled;
+  }
+
   stop(): void {
+    this.release();
     this.server.stop(true);
   }
 
   /** Stop listening, so connections to {@link url} are refused. */
   goDown(): void {
-    this.server.stop(true);
+    this.stop();
   }
 
   /** Listen on the same port again, after {@link goDown}. */
@@ -119,7 +131,11 @@ export class FakeSupabaseAuth {
     return Bun.serve({
       hostname: "127.0.0.1",
       port,
-      fetch: (request) => this.handle(request),
+      fetch: (request, server) => {
+        // Bun would otherwise drop a held request after 10 idle seconds.
+        server.timeout(request, 0);
+        return this.handle(request);
+      },
     });
   }
 
@@ -157,6 +173,11 @@ export class FakeSupabaseAuth {
       );
     }
     return Response.json(USER);
+  }
+
+  private release(): void {
+    for (const release of this.held) release();
+    this.held.clear();
   }
 
   private async handleCodeExchange(request: Request, path: string): Promise<Response> {
@@ -198,6 +219,11 @@ export class FakeSupabaseAuth {
     const refresh = this.refresh;
     const authorized = refresh !== undefined && body?.refresh_token === refresh.from;
     this.requests.push({ method: request.method, path, authorized });
+    if (this.refreshStalled) {
+      return new Promise<Response>((resolve) => {
+        this.held.add(() => resolve(new Response(null, { status: 503 })));
+      });
+    }
     if (!authorized) {
       return Response.json(
         { code: 400, error_code: "refresh_token_not_found", msg: "Invalid Refresh Token" },
