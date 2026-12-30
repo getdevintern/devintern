@@ -1,5 +1,63 @@
 # @devintern/code Changelog
 
+## [2.57.0] - 2026-12-30
+
+Reporting and dashboard clarity release: `devintern worker report` shows what was delivered in one repository, and the dashboard says why a pull request waits for you, what a plan is waiting for, and what a run without a pull request delivered. CI repair leaves failures that come from the base branch alone, files attached in Asana, Azure DevOps, and Trello reach the agent, and the worker tells you before the Pilot ends and when it stops taking new work.
+
+### Added
+
+- **`devintern worker report`**: a Markdown or JSON report for a client or manager on one repository and period, listing pull requests that merged, wait for review, or were closed. Requested work, error fixes, and scheduled maintenance are listed apart, and only real tickets are counted
+- **Attachments from Asana, Azure DevOps, and Trello**: attached files are downloaded during task runs and linked in the prompt, as they already were for Jira. A file that cannot be downloaded gets a warning
+- **Notice before the Worker Pilot ends**, and when the worker stops taking new work, in the Inbox and in the notification channels you turned on
+- **Suggestions in the Inbox and on Overview**: read, delegate, or dismiss automation suggestions directly in the Inbox, with Undo after a dismissal. Overview shows how many are open and previews the first three
+- **PR diff page**: opens with the pull request's title, state, and latest run, and says why auto-merge left it for you
+- **Plan page**: each task shows whether its pull request is open, merged, or closed, and the page names the pull requests the plan is waiting for
+- **Draft plans in the dashboard**: read each task's brief and enqueue the plan on its own page
+- **Runs without a pull request** say what they delivered: tasks started, tickets filed, suggestions, or why there was nothing to change
+- **Auto-merge rules on the Workspace page**: which paths always wait for a person, which merge without a review, which are always reviewed, and the open pull request limit
+- **`devintern worker connect sentry --disconnect`**: removes an organization's Sentry connection and its saved tokens, and names the error monitors that relied on it
+- **Ticket titles on pull requests**: the dashboard and `devintern worker prs --json` show the tracker's title for new runs. Confidential tasks get a neutral title
+
+### Fixed
+
+- **CI repair and a failing base branch**: a pull request is no longer repaired for a GitHub Actions failure its base branch already has. The worker updates it once the base recovers, and leaves a comment if the base stays red for 6 hours. A pull request with its own Jest, Go, or Oxlint failure is still repaired while the base is red
+- **Jobs GitHub never started**, for example because of a failed payment or a spending limit, no longer start a repair agent. The pull request gets one comment with GitHub's reason when it can be read
+- **Inline review comments on the worker's own GitHub pull requests** are addressed without an @mention, as documented
+- **Conflict resolution never pushes conflict markers**: a merge that still contains them is undone and counts as failed
+- **Pre-push hook repair** uses all `--hook-retries` attempts, commits repairs through the `pre-commit` hook, no longer misses a same-size edit made in the same second, and checks a fix the agent committed before it failed or timed out instead of starting another turn
+- **No empty pull requests**: a run whose fixes revert all of its work no longer opens a pull request without changed files. It ends as "nothing to change" when the agent says so.
+- **Rejected pull requests on Bitbucket and GitLab**: when creation fails validation, the ticket runs once instead of three times
+- **Asana `assignee:me`** matches only your own tasks instead of everyone's
+- **Trello cards that search lists late** are picked up instead of lost
+- **Error monitors** no longer lose an error when the worker stops while reading its details
+- **License and sign-in checks** time out after 15 seconds per attempt instead of hanging, so the cached entitlement is used when a server accepts the request and never answers
+- **Long `Retry-After` waits**: a server that asks for more than 60 seconds no longer freezes polling. Shorter waits are honored
+- **Large or stalled ticket attachments** are skipped with a warning and the run continues. The limits are 100 MB per file, 500 MB per run, and 5 minutes per file
+- **License keys are masked** in logs, transcripts, and bug reports
+- **Skipping the sign-in in the worker wizard** for GitHub Issues, Linear, or Jira saves the setup and lists the remaining steps, instead of asking three times and stopping
+- **`worker init --tracker`** no longer carries the old tracker's query over when you switch trackers. It saves the new tracker's default and warns, unless you pass `--task-query`
+- **`worker connect` with an existing webhook**: running it again for Linear, Asana, Trello, or Azure DevOps reuses or repairs the webhook instead of failing or adding a second one
+- **`worker connect sentry` and `worker connect datadog`**: several projects or services can be entered separated by commas, a Sentry token you enter is always saved, and a Datadog token that exists only in your shell is saved for the monitor. `worker doctor` warns about a token that only the current shell has
+- **Shorter end of worker setup**: a numbered list of what is left to do replaces 30 to 45 lines of status, and sign-in hints keep `--no-relay` when you chose it
+- **Worker logs**: the Errors filter in the dashboard and `devintern worker logs --level error` show real errors instead of successful merges and blank lines, find older ones, and say when older entries were not read
+- **`WEBHOOK_VALIDATE_IP`** is no longer skipped when a request has no proxy header. If your proxy sends neither `X-Forwarded-For` nor `X-Real-IP`, configure it to, or GitHub deliveries get a 403
+- **Artifact uploads** no longer send an ambient AWS session token to the artifact endpoint, or take the endpoint from `AWS_ENDPOINT` or `S3_ENDPOINT`. Set `DEVINTERN_ARTIFACT_ENDPOINT` if you relied on that
+- **Timed-out and stopped agents**: child processes that ignore the stop signal are killed before the run ends, and the sandbox and temp directory are released only after that
+- **npm inside the sandbox**: `npm install`, `npm view`, and `npx` work with a private cache per workspace, and `~/.npm` stays read-only
+- **Shared clones**: git's background maintenance can no longer remove a worktree while it is being created, and a leftover empty `config.lock` no longer blocks clone settings
+- **Plan supervisor** keeps a repeated failure that arrives while a turn is running, and plan reports no longer list findings as unresolved after their fix was delivered or accepted
+- **GitLab review polling** says when a member lookup failed instead of calling the reviewer a non-member
+- **Auto-merge messages in the Inbox** always name the pull request and give the reason in its original wording
+- **Pull request comments in the dashboard**: the verification report starts folded, and screenshots are links instead of disappearing
+- **Dashboard navigation**: Back returns to your place in the list, every page has its own browser title, and the plan list is readable on a phone
+
+### Technical
+
+- Dependency security updates, including `hono`
+- The commit step of `address-review` uses the shared hook-retry engine (DEV-233), and oversized modules were split further
+- The unused `DEVINTERN_AUTH_CALLBACK_PORT` setting was removed. Sign-in never read it
+- Offline e2e coverage for prompt overrides and agent timeouts, failed polls in Linear, Trello, and Asana, GitHub review deliveries, GitLab webhook notes and nested subgroups, Bitbucket worker runs, failed conflict resolution, daily caps, plan retries and turn caps, assistant `auto_apply`, `worker suggestions`, error monitor details, failure notifications, a pull request's own CI failure on a red base, pre-push repair agents that fail, attachment limits, leftover `config.lock` files, `Retry-After` waits, and license and sign-in servers that never answer. Several flaky tests no longer depend on machine load or a free port
+
 ## [2.56.0] - 2026-12-27
 
 Advisor and automations release: the advisor is in the dashboard, suggests automations, connections, and worker features that fit your workspace, and shows what the automations you added delivered. An automation can be tried without opening a pull request, Datadog errors can become fix PRs, and new work can pause while enough pull requests wait for review.
