@@ -1,5 +1,5 @@
 /** The comment the CI watcher posts when it stops retrying a PR's repairs. */
-import { quoteExplanation } from "../review/agent-text";
+import { cleanAgentReply, quoteExplanation } from "../review/agent-text";
 
 interface CiEscalation {
   /** Watcher name, for log lines. */
@@ -78,6 +78,30 @@ export async function postBaseFailureEscalation(params: BaseFailureEscalation): 
     `because the failure does not come from it. Fix \`${baseRef}\`, then update this branch ` +
     "(or push a new commit) and I will take another look.";
   await post(params, body, `because the base branch ${baseRef} keeps failing`);
+}
+
+interface UnstartedJobsEscalation extends Pick<
+  CiEscalation,
+  "source" | "change" | "failureNames" | "postComment"
+> {
+  headSha: string;
+  /** GitHub's own words for why the jobs did not start; empty when unreadable. */
+  reasons: string[];
+}
+
+/** Report checks whose jobs GitHub never started; there was nothing to repair. */
+export async function postUnstartedJobsEscalation(params: UnstartedJobsEscalation): Promise<void> {
+  const names = params.failureNames.map((name) => `- ${name}`).join("\n");
+  const reasons = params.reasons.flatMap((reason) => cleanAgentReply(reason) ?? []);
+  const body =
+    `⚠️ GitHub did not start the failed job(s) of these check(s) on ${params.headSha.slice(0, 7)}, ` +
+    `so none of their steps ran:\n\n${names}\n\n` +
+    (reasons.length > 0
+      ? `GitHub's reason:\n\n${reasons.map(quoteExplanation).join("\n\n")}\n\n`
+      : "") +
+    "I did not try to repair this PR. Fix the cause, then re-run the checks. " +
+    "If they run and still fail, I will take a look.";
+  await post(params, body, "because the failed job(s) never started");
 }
 
 async function post(
