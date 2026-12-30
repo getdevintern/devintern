@@ -12,7 +12,7 @@
  * - GitHub follow-ups (review feedback, @mentions, CI fixes, conflicts,
  *   auto-merge) run only with GitHub credentials for the repo
  *   (`hasFleetGitHubCredentials` / `fleetGitHubTokenForRepo` in
- *   `workspace/fleet-event-acquirers.ts`); the custom GitHub App counts only
+ *   `workspace/fleet-github-access.ts`); the custom GitHub App counts only
  *   when the relay does not deliver the events.
  * - GitLab follow-ups need a code-host profile (`resolveGitLabCodeHostConfig`);
  *   GitLab has no @mention handling or auto-merge, and resolves conflicts
