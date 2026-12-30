@@ -110,6 +110,8 @@ To run a worker that does nothing but automations (no tracker pickup, no PRs, no
 
 Some jobs should do nothing when there is nothing to do: "keep main green", "release only when warranted". A PR-opening run that makes no commit succeeds as a no-op when its agent reports `status=noop` (see [Reporting a blocked run](#reporting-a-blocked-run)): no branch or PR is created, and the run's reason starts with `noop:`. A run that makes no commit and reports no `noop` fails with `Implementation was not committed`, unless you set `allow_no_changes = true`, which also accepts no-change runs without the marker.
 
+The same applies when a run commits work and a later fix reverts all of it: the branch ends with no net change, so no PR is opened. Without `noop` or `allow_no_changes`, that run fails with `The branch has no net change against <target>`, and its commits are saved like those of any failed run.
+
 ```toml
 [[automations]]
 id = "main-red-fixer"

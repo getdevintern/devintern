@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cliPath, FixtureWorkspace } from "../../helpers/fixture-workspace";
 import { prepareJiraWorkspace, seedJiraScenario, statusesFor } from "../../helpers/offline-jira";
@@ -257,3 +257,114 @@ test.skipIf(!existsSync(cliPath))(
   },
   AGENT_TEST_TIMEOUT_MS,
 );
+
+/**
+ * Implements a change that verification rejects, then reverts it in the fix
+ * round. Logs each turn, so an unneeded extra pass is visible.
+ */
+const REVERTING_AGENT = `#!/usr/bin/env bun
+import { appendFileSync, writeFileSync } from "node:fs";
+const prompt = process.argv.join(" ");
+const turn = (name) => appendFileSync(process.env.E2E_TURNS, name + "\\n");
+if (process.argv[2] === "--version") {
+  console.log("1.0.0");
+} else if (prompt.includes('"approved"')) {
+  turn("verify");
+  const first = (await Bun.file("src/greeting.ts").text()).includes("mistake");
+  console.log(JSON.stringify(first
+    ? { summary: "Wrong", approved: false, items: [{ priority: "high", category: "bug", issue: "GREETING_REJECTED", suggestion: "Drop it" }] }
+    : { summary: "Nothing left to check", approved: true, items: [] }));
+} else if (prompt.includes("GREETING_REJECTED")) {
+  turn("fix");
+  writeFileSync("src/greeting.ts", Bun.spawnSync(["git", "show", "HEAD~1:src/greeting.ts"]).stdout.toString());
+  console.log("The finding was right, so I removed the change and the branch matches its base again. ".repeat(3));
+  if (process.env.E2E_FIX_MARKER) console.log(process.env.E2E_FIX_MARKER);
+} else {
+  turn("implement");
+  writeFileSync("src/greeting.ts", 'export const greeting = "Hello, mistake!";\\n');
+  console.log("Updated src/greeting.ts to export the requested greeting and ran the fixture tests, which pass. ".repeat(3));
+}
+`;
+
+const NO_NET_CHANGE = "The branch has no net change against";
+
+for (const scenario of [
+  {
+    name: "a noop marker settles the run with its reason",
+    marker: '<!-- devintern:outcome status=noop reason="The greeting was already right" -->',
+    extraArgs: [],
+    turns: ["implement", "verify", "fix"],
+    status: "succeeded",
+    reason: "noop: The greeting was already right",
+  },
+  {
+    name: "no marker fails the run",
+    marker: "",
+    extraArgs: [],
+    turns: ["implement", "verify", "fix", "verify"],
+    status: "failed",
+    reason: `publish: ${NO_NET_CHANGE} `,
+  },
+  {
+    name: "no marker with --allow-no-changes succeeds",
+    marker: "",
+    extraArgs: ["--allow-no-changes"],
+    turns: ["implement", "verify", "fix"],
+    status: "succeeded",
+    reason: null,
+  },
+]) {
+  test.skipIf(!existsSync(cliPath))(
+    `a fix round that reverts the implementation opens no PR: ${scenario.name}`,
+    async () => {
+      const run = new FixtureWorkspace();
+      try {
+        await prepareLocalRemote(run);
+        const baseTip = await run.git("rev-parse", run.base);
+        const turns = join(run.root, "turns.txt");
+        const pipeline = join(run.root, "pipeline.json");
+        writeFileSync(join(run.root, "bin/agent.ts"), REVERTING_AGENT);
+        writeFileSync(
+          pipeline,
+          JSON.stringify({
+            steps: ["implement", "commit", "verify", "auto-review", "finalize"].map((use) => ({
+              use,
+            })),
+          }),
+        );
+        Object.assign(run.env, {
+          DEVINTERN_WORKSPACE_PIPELINE_DEFAULT: pipeline,
+          E2E_FIX_MARKER: scenario.marker,
+          E2E_TURNS: turns,
+        });
+
+        const result = await run.runTask({ extraArgs: scenario.extraArgs });
+
+        const output = result.stdout + result.stderr;
+        expect(result.exitCode === 0, output).toBe(scenario.status === "succeeded");
+        expect(result.stdout).toContain(`${NO_NET_CHANGE} ${run.base}`);
+        expect(result.stdout).not.toContain("Pushing branch to remote");
+        expect(result.stdout).not.toContain("Creating pull request");
+        expect((await Bun.file(turns).text()).trim().split("\n")).toEqual(scenario.turns);
+
+        // The change and its revert were both committed, and neither was pushed.
+        expect(await run.git("rev-list", "--count", `${baseTip}..${run.head}`)).toBe("2");
+        expect(await run.git("diff", baseTip, run.head)).toBe("");
+        expect(await run.git("ls-remote", "origin", "refs/heads/feature/*")).toBe("");
+        expect(await run.remoteSha(run.base)).toBe(baseTip);
+
+        const [record, ...others] = run.runRecords();
+        expect(others).toEqual([]);
+        expect(record).toMatchObject({ status: scenario.status, pr_url: null });
+        if (scenario.status === "failed") {
+          expect(record?.outcome_reason).toBe(`${scenario.reason}${run.base}`);
+        } else {
+          expect(record?.outcome_reason).toBe(scenario.reason);
+        }
+      } finally {
+        run.dispose();
+      }
+    },
+    AGENT_TEST_TIMEOUT_MS,
+  );
+}

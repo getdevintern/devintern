@@ -398,6 +398,7 @@ describe("stopped run", () => {
         taskKey: "ENG-1",
         taskSummary: "Add search",
         createPr: true,
+        prTargetBranch: "no-such-base",
         task: {},
         skipComments: true,
       },
