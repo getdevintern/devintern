@@ -13,7 +13,7 @@ tags: ["asana", "devintern/code", "integration"]
 
 DevIntern Code reads an Asana task (notes, tags, attachments, comments), checks that it is clear enough to implement, moves it between project sections, runs your coding agent, opens a pull request, and posts the result back as a task comment.
 
-Files attached to the task are downloaded for the agent. Attached links are not, and neither are files on services that offer Asana no download, such as Box.
+Files attached to the task are downloaded for the agent. Attached links are not, and neither are files on services that offer Asana no download, such as Box. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ devintern --query 'section:"To Do" completed:false' --create-pr
 devintern --query 'project:1200000000000000 assignee:Ada login bug' --create-pr
 ```
 
-Filters: `project:<gid>` (defaults to `ASANA_DEFAULT_PROJECT_GID`), `section:"<name>"`, `assignee:<name>`, `completed:true|false`. Queries read the first 100 tasks of the project (this works on free plans), so narrow large projects by section.
+Filters: `project:<gid>` (defaults to `ASANA_DEFAULT_PROJECT_GID`), `section:"<name>"`, `assignee:<name>` (matches part of a name) or `assignee:me` (tasks assigned to the owner of `ASANA_API_TOKEN`), `completed:true|false`. Queries read the first 100 tasks of the project (this works on free plans), so narrow large projects by section.
 
 Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and section moves. For estimation, see [Story Points Estimation](./story-points-estimation.md).
 

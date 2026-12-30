@@ -40,6 +40,8 @@ import type { WorkerScheduleConfig } from "../worker/schedule";
 import type { MemoryBudgetPercentages } from "../worker/memory-budget";
 import type { ApiResponse, DashboardData } from "./dashboard-api";
 import { resolveWorkerStatus } from "./dashboard-api";
+import { toAutoMergeView } from "./dashboard-workspace-auto-merge";
+import type { WorkspaceAutoMergeView } from "./dashboard-workspace-auto-merge";
 
 /** Outcome of loading `workspace.toml` for a dashboard view. */
 export type DashboardWorkspaceLoad =
@@ -130,6 +132,8 @@ export interface WorkspaceRepoView {
   prLabels?: string[];
   prAttribution?: boolean;
   pipelineFile?: string;
+  /** The repository's own `max_open_prs` (`0`: no limit here); absent inherits the default. */
+  maxOpenPrs?: number;
   envFile?: WorkspaceEnvFileView;
   /** Inline `[repos.env]` key names only. */
   envKeys: string[];
@@ -215,7 +219,10 @@ export interface WorkspaceConfigView {
     pollIntervalSeconds: number;
     /** `harness_quota_reserve_percent`; `0` disables quota-aware routing. */
     harnessQuotaReservePercent?: number;
+    /** `max_open_prs`; `0` or absent: no limit. */
+    maxOpenPrs?: number;
   };
+  autoMerge: WorkspaceAutoMergeView;
   /** The shared workspace `.env` (key names only). */
   sharedEnv: WorkspaceEnvFileView;
   teams: WorkspaceTeamView[];
@@ -331,6 +338,7 @@ export function toWorkspaceConfigView(
     },
     worker: { autoUpdate: config.worker.autoUpdate, schedule: config.worker.schedule },
     defaults: { ...config.defaults },
+    autoMerge: toAutoMergeView(config, workspaceDir),
     sharedEnv: describeEnvFile(workspaceEnvPath(workspaceDir), workspaceDir),
     teams: config.teams.map((team) => ({
       name: team.name,
@@ -347,6 +355,8 @@ export function toWorkspaceConfigView(
       prLabels: repo.prLabels,
       prAttribution: repo.prAttribution,
       pipelineFile: repo.pipelineFile,
+      // The limit does not apply to a repository the worker never works on.
+      maxOpenPrs: repo.manualOnly ? undefined : repo.maxOpenPrs,
       envFile: envFile(repo.envFile),
       envKeys: sortedKeys(repo.env),
     })),

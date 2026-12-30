@@ -16,6 +16,7 @@
  *   - Create attachment: POST /1/cards/{id}/attachments
  */
 
+import { AttachmentBudget, fetchWithSignal } from "./attachment-download.ts";
 import { attachmentHttpError } from "./attachment-failure.ts";
 import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
@@ -531,18 +532,25 @@ export class TrelloClient {
    * else, including the storage host a download may redirect to.
    *
    * @param url - `url` of an uploaded attachment.
+   * @param budget - Limits shared by the downloads of a run.
    * @throws When the download fails.
    */
-  async downloadAttachment(url: string): Promise<ArrayBuffer> {
-    const response = await fetchWithPinnedAuth(
-      url,
-      {
-        Authorization: `OAuth oauth_consumer_key="${this.apiKey}", oauth_token="${this.apiToken}"`,
-      },
-      isTrelloDownloadUrl,
-    );
-    if (!response.ok) throw attachmentHttpError(response);
-    return response.arrayBuffer();
+  async downloadAttachment(
+    url: string,
+    budget: AttachmentBudget = new AttachmentBudget(),
+  ): Promise<ArrayBuffer> {
+    return budget.download(async (signal) => {
+      const response = await fetchWithPinnedAuth(
+        url,
+        {
+          Authorization: `OAuth oauth_consumer_key="${this.apiKey}", oauth_token="${this.apiToken}"`,
+        },
+        isTrelloDownloadUrl,
+        fetchWithSignal(signal),
+      );
+      if (!response.ok) throw attachmentHttpError(response);
+      return response;
+    });
   }
 
   /**

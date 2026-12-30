@@ -434,7 +434,7 @@ prompt = "Sweep."
     });
   });
 
-  test("an empty log result names files that could not be read", () => {
+  test("log text says what was not read, whether or not anything matched", () => {
     const source = {
       stream: "err" as const,
       exists: true,
@@ -452,7 +452,23 @@ prompt = "Sweep."
     expect(renderLogs(body, "error")).toBe(
       "No errors in the recent log.\nCould not read /w/worker.stderr.log: EACCES",
     );
-    expect(renderLogs({ ...body, sources: [] })).toBe("No entries in the recent log.");
+    const complete = { ...body, sources: [] };
+    expect(renderLogs(complete)).toBe("No entries in the recent log.");
+    expect(renderLogs({ ...complete, truncated: true }, "error")).toBe(
+      "No errors in the recent log.\n(older entries were not read)",
+    );
+    const entry = {
+      index: 0,
+      timestamp: null,
+      level: "error" as const,
+      stream: "out" as const,
+      message: "boom",
+      taskKey: null,
+    };
+    const lines = renderLogs({ ...body, entries: [entry] }, "error").split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toEndWith("error boom");
+    expect(lines[1]).toBe("Could not read /w/worker.stderr.log: EACCES");
   });
 
   test("status says unknown when the worker lock is from another PID namespace", () => {

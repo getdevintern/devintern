@@ -4,8 +4,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { QueuedWork } from "@/components/overview/QueuedWork";
 import { SidebarHelp } from "@/components/SidebarHelp";
+import { Button } from "@/components/ui/button";
 import {
   accessAllows,
+  accessHint,
   AccessProvider,
   callerLabel,
   fetchAccessMe,
@@ -102,4 +104,58 @@ test("the sidebar footer shows who this device is", () => {
   expect(
     withAccess({ caller: { kind: "local" }, level: "admin" }, createElement(SidebarHelp)),
   ).toContain("this machine");
+});
+
+const TOKEN_CALLER: AccessMe["caller"] = {
+  kind: "token",
+  tokenId: "a",
+  label: "ci",
+  level: "read",
+};
+const ANONYMOUS: AccessMe["caller"] = { kind: "remote-anonymous", origin: "100.64.0.2" };
+
+test("the hint matches the caller and the level the control needs", () => {
+  const reader = accessHint(READER, "act");
+  expect(reader).toBe(READ_ONLY_HINT);
+  expect(reader).toContain("add your Tailscale login to [dashboard.access]");
+  expect(accessHint({ ...READER, level: null }, "admin")).toBe(READ_ONLY_HINT);
+
+  expect(accessHint({ ...READER, level: "act" }, "admin")).toBe(
+    "Needs admin access on this worker: ask the worker owner to add your Tailscale login to [dashboard.access]",
+  );
+  expect(accessHint({ ...READER, level: "act" }, "act")).toBeUndefined();
+  expect(accessHint(null, "admin")).toBeUndefined();
+
+  expect(accessHint({ caller: TOKEN_CALLER, level: "read" }, "act")).toBe(
+    "Read-only from this device: this access token's level is too low",
+  );
+  expect(accessHint({ caller: TOKEN_CALLER, level: "act" }, "admin")).toBe(
+    "Needs admin access on this worker: this access token's level is too low",
+  );
+
+  const anonymous = accessHint({ caller: ANONYMOUS, level: "read" }, "act");
+  expect(anonymous).toStartWith("Read-only from this device: ");
+  expect(anonymous).not.toContain("add your Tailscale login");
+});
+
+test("the sidebar spells out the reason only below act", () => {
+  const footer = (me: AccessMe | null) => withAccess(me, createElement(SidebarHelp));
+  expect(footer(READER)).toContain("dashboard-help-limit");
+  expect(footer({ caller: ANONYMOUS, level: null })).toContain("dashboard-help-limit");
+  expect(footer({ ...READER, level: "act" })).not.toContain("dashboard-help-limit");
+  expect(footer({ caller: { kind: "local" }, level: "admin" })).not.toContain(
+    "dashboard-help-limit",
+  );
+  expect(footer(null)).not.toContain("dashboard-help-limit");
+});
+
+test("a disabled button still takes hover, without hover or active styles", () => {
+  for (const variant of ["default", "outline", "ghost", "destructive", "link"] as const) {
+    const html = renderToStaticMarkup(createElement(Button, { variant, disabled: true }));
+    const classes = /class="([^"]*)"/.exec(html)![1]!.split(" ");
+    expect(classes).toContain("disabled:cursor-not-allowed");
+    expect(classes).toContain("aria-busy:pointer-events-none");
+    expect(classes).not.toContain("disabled:pointer-events-none");
+    expect(classes.filter((name) => /^(hover|active):/.test(name))).toEqual([]);
+  }
 });

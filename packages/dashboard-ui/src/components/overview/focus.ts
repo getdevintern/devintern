@@ -1,5 +1,5 @@
 /**
- * Cross-view focus requests for the Overview: the status-strip harness pill
+ * Focus requests that cross views, mostly into the Overview: the status-strip harness pill
  * can be clicked from any page, but the harness section only exists once the
  * Overview has loaded its data. A pending request is consumed on mount.
  */
@@ -68,6 +68,22 @@ export function consumeAdvisorFocus(): void {
   if (!pendingAdvisorFocus) return;
   pendingAdvisorFocus = false;
   revealElement(ADVISOR_SECTION_ID);
+}
+
+/** DOM id of the heading of the inbox's Suggestions section. */
+export const INBOX_SUGGESTIONS_HEADING_ID = "inbox-suggestions-heading";
+
+let pendingSuggestionsFocus = false;
+
+/** Reveal the inbox's Suggestions section once the inbox shows it. */
+export function requestSuggestionsFocus(): void {
+  pendingSuggestionsFocus = true;
+}
+
+/** Called by the inbox once the section and the list above it are in place. */
+export function consumeSuggestionsFocus(): void {
+  if (!pendingSuggestionsFocus) return;
+  pendingSuggestionsFocus = !revealElement(INBOX_SUGGESTIONS_HEADING_ID);
 }
 
 /** DOM id of one row in the Overview's Queued list. */

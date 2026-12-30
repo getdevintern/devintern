@@ -254,6 +254,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent): a run that gives up is recorded `failed` (stage `publish`) and the delivery settles with nothing posted to the PR, so the reviewer is not told.
 - Last reviewed: 2026-12-28
 
+### `e2e-webhook-gitlab-note-access-gate`: an MR note by a non-member or a Reporter starts nothing
+
+- Surface: External dependency: GitLab Note Hook `user.id` and `GET /projects/:id/members/all/:user_id`
+- Status: `default`
+- Evidence: `tests/local/webhook-gitlab-note-access.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live behavior is unproven: a loopback fake cannot detect GitLab drift in the payload or the member lookup. Guests and inherited or expired group memberships; a payload without an author; `X-Gitlab-Token` mode; `GITLAB_REVIEWER_ALLOWLIST`, which this path does not read (whether that is intended is open).
+- Last reviewed: 2026-12-29
+
+### `e2e-webhook-gitlab-note-access-lookup-failure`: an MR note whose access check fails is kept and runs once later
+
+- Surface: External dependency: GitLab `GET /projects/:id/members/all/:user_id`
+- Status: `default`
+- Evidence: `tests/local/webhook-gitlab-note-access.test.ts` (`bun run --filter @devintern/e2e test`)
+- Missing: Live behavior is unproven: a loopback fake cannot detect GitLab drift. Only HTTP 500 is served: no rate limit, timeout or refused connection, and not 401, which is permanent by design. The in-client retries (disabled with `DEVINTERN_FETCH_MAX_RETRIES=0`); a lookup that keeps failing until the attempts are used up; a lookup that fails only inside the `address-review` child. The server has no in-process retry: the note waits for a redelivery or a restart.
+- Last reviewed: 2026-12-29
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -745,3 +761,31 @@ review runs" above for the setup and commands) also installs a `pre-push` hook:
   changes something and the hook still fails until `HOOK_RETRIES` is used up. The PR branch does not move, the only
   pushes are dry runs, nothing is written to GitHub, and the run is recorded
   `failed`.
+
+### GitLab notes and project access
+
+`tests/local/webhook-gitlab-note-access.test.ts` uses the GitLab scenario above.
+An open discussion by a Developer (access level 30) is on the MR from the start,
+so a run started by anybody's note would find work to do. It needs only the built
+CLI:
+
+```sh
+bun run --filter @getdevintern/code build
+cd packages/e2e && bun test --timeout 30000 tests/local/webhook-gitlab-note-access.test.ts
+```
+
+- Access gate: signed notes by a non-member (lookup 404) and a Reporter (level 20)
+  settle as handled. The log names each author, and there is no agent run, push
+  or forge write. Redelivering the non-member's note is a duplicate and makes no
+  forge request. The Developer's note then gives one run, one push and one reply
+  on the same server, and the prompt has no marker from the other two authors' open
+  discussions.
+- Failed lookup, then a redelivery: with the lookup answering 500 the log says
+  access could not be verified, nothing runs, and the event stays `pending` and
+  unhandled. After recovery the same delivery id runs once and settles.
+- Failed lookup, then a restart: the new server replays the note once.
+
+After both recoveries a redelivery is a duplicate and another restart replays
+nothing. Pushes are counted in the bare remote's reflog. The GitLab token and
+signing token are checked absent from the server output, raw and URL-encoded. The
+fake answers as GitLab is documented to; it cannot detect GitLab drift.

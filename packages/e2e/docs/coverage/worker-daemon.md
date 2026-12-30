@@ -255,6 +255,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Observed (unconfirmed intent): at the limit the worker does not read Sentry at all, and the held fix is not in `worker queue`. The docs promise the queue entry for tickets only.
 - Last reviewed: 2026-12-28
 
+### `e2e-worker-daemon-abandoned-config-lock`: an abandoned `config.lock` in the shared clone does not stop tasks
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-config-lock.test.ts` (`bun run --filter @devintern/e2e test`). After one task configured the clone, an empty `config.lock` with mode `0444` and a date in 2001 blocks a plain `git config` write there. The repository's `remote` in `workspace.toml` then changes, so the next task must write the new origin. That task succeeds, its branch is in the new remote only, the file is gone, and the log names the removed path once.
+- Missing: a real agent sandbox that leaves the file behind; a placeholder that is still mounted (unit tests only); macOS. Needs a readable `/proc/*/mountinfo` for every process on Linux: the worker keeps the file otherwise, and the test fails with a message that says so.
+- Last reviewed: 2026-12-30
+
+### `e2e-worker-daemon-config-lock-kept`: a `config.lock` that may be in use is left alone
+
+- Surface: `devintern worker` surface
+- Status: `default`
+- Evidence: `tests/local/worker-config-lock.test.ts` (`bun run --filter @devintern/e2e test`), with `maintenance.worktree-prune.auto` unset so each task start wants a config write. With a placeholder made just now, two tasks in one worker process succeed, the file keeps its inode and modification time, and the pruning warning appears once and explains the file. A read-only lock from 2001 with content, and an empty writable one, are unchanged after a task that succeeds, and the warning reports Git's lock error instead.
+- Missing: a real agent sandbox that holds or leaves the file; an old placeholder that is still mounted (unit tests only); a kept lock that stops a task because the origin or `extensions.worktreeConfig` must be written. Needs a readable `/proc/*/mountinfo`, as above.
+- Last reviewed: 2026-12-30
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -425,3 +441,9 @@ Run: `bun run --filter @devintern/e2e test` (needs `bun run --filter @getdevinte
 - Proves: `max_open_prs` holds an eligible Sentry issue without claiming it, across a restart, and its fix runs once after the open PR is merged. The issue crosses `min_occurrences` only once that PR is open, so it cannot run first. The polls counted during the hold are the worker's reads of the open PR, because the monitor does not read Sentry at the limit.
 - Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test --timeout 30000 tests/local/worker-open-pr-limit-sentry.test.ts` from `packages/e2e`).
 - Prerequisites: the built CLI and `git`. No network or credentials. About 20 s.
+
+### `tests/local/worker-config-lock.test.ts`
+
+- Proves: the worker removes a leftover sandbox `config.lock` from its shared clone only when it is certainly abandoned, and leaves a recent placeholder, a lock with content and a writable lock alone. The repository name is unique per run, because the worker's mount check compares only `<name>.git/config.lock` across all processes.
+- Run: `bun run --filter @getdevintern/code build`, then `bun run --filter @devintern/e2e test` (or `bun test --timeout 30000 tests/local/worker-config-lock.test.ts` from `packages/e2e`).
+- Prerequisites: the built CLI, `git`, and on Linux a readable `/proc/*/mountinfo` for every process. No network or credentials. About 90 s for the four cases.

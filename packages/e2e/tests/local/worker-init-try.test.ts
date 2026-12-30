@@ -252,7 +252,7 @@ ptyTest(
         expect(statuses).toEqual(["status: todo", "status: todo", "status: todo"]);
         // The readiness query the wizard saved matches all three.
         expect(fixture.config().defaults?.task_query).toBe("status=todo");
-        expect(run.output).toMatch(/3 tasks match/);
+        expect(run.output).toContain("✅ Query works: 3 task(s) match right now.");
       },
       true,
     ),
@@ -393,16 +393,21 @@ ptyTest(
           expect(run.output).toContain("Worker setup saved");
           // Both steps are left: connecting GitHub, and the DevIntern sign-in.
           // The sign-in leads (connect refuses without it), and the connect hint shows once.
-          // (The readiness rows above it keep their own per-check hints.)
           const left = run.output.slice(run.output.indexOf("Left for you before the worker"));
-          const signIn = left.indexOf("1. Automation entitlement: Sign in to start");
-          const connect = left.indexOf("After signing in, run `devintern worker connect github");
-          expect(signIn).toBeGreaterThan(-1);
-          expect(connect).toBeGreaterThan(signIn);
-          expect(
-            left.match(/devintern worker connect github[^`]*` to connect GitHub/g),
-          ).toHaveLength(1);
-          expect(left).not.toContain("to sign in with GitHub");
+          expect(left).toMatch(
+            /1\. Sign in: `devintern worker login[^`]* github`\n\s+2\. Connect GitHub so it can open pull requests: `devintern worker connect github[^`]*` \(or set GITHUB_TOKEN in \S+\)\n\s+3\. Start the worker: `devintern worker[^`]*`/,
+          );
+          const closingLines = run.output
+            .slice(run.output.indexOf("Sign-in skipped"))
+            .split("\n")
+            .filter((line) => line.trim() !== "");
+          const text = closingLines.join("\n");
+          expect(closingLines.length, text).toBeLessThanOrEqual(15);
+          expect(text.match(/devintern worker connect github/g)).toHaveLength(1);
+          expect(text.match(/devintern worker login/g)).toHaveLength(1);
+          expect(text).not.toMatch(
+            /customer-owned GitHub App|air-gapped|advanced no-relay mode|Automation entitlement/i,
+          );
           expect(run.output).not.toContain("setup stopped");
           expect(fixture.config().defaults?.task_query).toBe("status=todo");
           // Text doctor closes with the same steps, in the same order, numbered.
@@ -439,6 +444,163 @@ ptyTest(
     ),
   240_000,
 );
+
+/** Trackers with a browser connection: how to pick them, and what the closing list says. */
+const SKIPPED_CONNECTIONS = [
+  {
+    tracker: "github",
+    name: "GitHub",
+    pick: [[TRACKER_PROMPT, "5\r"]] as Answer[],
+    again: [] as Answer[],
+    env: ["GITHUB_REPO=example-group/demo"],
+    query: "is:open label:devintern",
+    steps: [
+      /Connect GitHub: `devintern worker connect github[^`]*` \(or set GITHUB_TOKEN in \S+\.env\)/,
+    ],
+    authorize: ["github_authorize"],
+  },
+  {
+    tracker: "linear",
+    name: "Linear",
+    pick: [[TRACKER_PROMPT, "4\r"]] as Answer[],
+    again: [] as Answer[],
+    env: [],
+    query: '"eqIgnoreCase":"devintern"',
+    steps: [
+      /Connect Linear: `devintern worker connect linear[^`]*` \(or set LINEAR_API_KEY in \S+\.env\)/,
+      /Connect GitHub so it can open pull requests: `devintern worker connect github[^`]*` \(or set GITHUB_TOKEN in \S+\.env\)/,
+    ],
+    authorize: ["linear_authorize", "github_authorize"],
+  },
+  {
+    tracker: "jira",
+    name: "Jira",
+    pick: [
+      [TRACKER_PROMPT, "3\r"],
+      [/JIRA instance URL[^\n]*: $/, "https://example.atlassian.net\r"],
+    ] as Answer[],
+    // The saved site is the Enter default.
+    again: [[/JIRA instance URL[^\n]*\[https:\/\/example\.atlassian\.net\]: $/, "\r"]] as Answer[],
+    env: ["JIRA_BASE_URL=https://example.atlassian.net"],
+    query: "labels = devintern",
+    steps: [
+      /Connect Jira: `devintern worker connect jira[^`]*` \(or set JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN in \S+\.env\)/,
+      /Connect GitHub so it can open pull requests: `devintern worker connect github[^`]*` \(or set GITHUB_TOKEN in \S+\.env\)/,
+    ],
+    authorize: ["jira_authorize", "github_authorize"],
+  },
+];
+
+for (const scenario of SKIPPED_CONNECTIONS) {
+  const { name, tracker } = scenario;
+  ptyTest(
+    `skipping the sign-in while connecting ${name} as the tracker saves the setup and asks once`,
+    () =>
+      withFixture(
+        {},
+        async ({ fixture, proxy }) => {
+          await useHostedOrigin(fixture, "https://github.com/example-group/demo.git");
+          const relay = startCapabilitiesRelay(true, true, true);
+          const connectQuestion = `How should DevIntern connect to ${name}?`;
+          const count = (output: string, text: string) => output.split(text).length - 1;
+          /** The connection question, the skipped sign-in, and Enter at everything after it. */
+          const skip: Answer[] = [
+            [/Enter 1 or 2 \[1\]: $/, "\r"],
+            ...(tracker === "github"
+              ? []
+              : ([[/Sign in with GitHub now\? \[Y\/n\]: $/, "\r"]] as Answer[])),
+            [/Waiting for authentication callback/, "\r"],
+          ];
+          const defaults: Record<string, Answer[]> = {
+            linear: [[/Default Linear team key[^\n]*: $/, "\r"]],
+            jira: [[/Default JIRA project key[^\n]*: $/, "\r"]],
+            github: [],
+          };
+          // Pull requests: connect after setup, without another sign-in.
+          const pullRequests: Answer[] =
+            tracker === "github" ? [] : [[/Enter 1 or 2 \[1\]: $/, "\r"]];
+          const query: Answer = [/Ready-tasks query \[[^\n]*\]: $/, "\r"];
+          try {
+            const run = await runWizard(
+              fixture,
+              proxy,
+              [...scenario.pick, ...skip, ...defaults[tracker]!, ...pullRequests, query],
+              relay.url,
+            );
+            expect(run.exitCode, run.output).toBe(2);
+            expect(count(run.output, connectQuestion), run.output).toBe(1);
+            expect(count(run.output, "Waiting for authentication callback")).toBe(1);
+            expect(run.output).toContain(`${name} is not connected yet; connect it after setup.`);
+            expect(run.output).toContain("checks the query once");
+            expect(run.output).not.toContain("Query failed");
+            expect(run.output).not.toContain("back to the tracker step");
+            expect(run.output).not.toContain("setup stopped");
+
+            expect(fixture.config().defaults).toMatchObject({
+              tracker,
+              task_query: expect.stringContaining(scenario.query),
+            });
+            expect(fixture.config().repos).toHaveLength(1);
+            const savedEnv = readFileSync(fixture.envPath, "utf8");
+            for (const line of scenario.env) expect(savedEnv).toContain(line);
+
+            const left = run.output.slice(run.output.indexOf("Left for you before the worker"));
+            const steps = [
+              /Sign in: `devintern worker login[^`]* github`/,
+              ...scenario.steps,
+              /Start the worker: `[^`]+`/,
+            ];
+            expect(left.match(/^\s+\d+\. .+$/gm)?.length, left).toBe(steps.length);
+            const list = steps.map((step, index) => `${index + 1}\\. ${step.source}`);
+            expect(left).toMatch(new RegExp(list.join("\\s+")));
+
+            const doctor = await fixture.run(["worker", "doctor", "--json"], {
+              env: {
+                ...proxyEnvironment(proxy.url),
+                DEVINTERN_SKIP_LICENSE_CHECK: "0",
+                WORKER_RELAY_URL: relay.url,
+                DEVINTERN_API_BASE: proxy.url,
+              },
+            });
+            const report = JSON.parse(doctor.stdout) as {
+              result: string;
+              nextSteps: { id: string }[];
+            };
+            expect(report.result, doctor.stdout).toBe("action_required");
+            expect(report.nextSteps.map((step) => step.id)).toEqual([
+              "sign-in",
+              ...scenario.authorize,
+            ]);
+
+            // Both commands continue the same setup and offer the connection again.
+            for (const command of [["worker", "init"], ["init"]]) {
+              const again = await runWizard(
+                fixture,
+                proxy,
+                [
+                  ...scenario.again,
+                  ...skip,
+                  ...(tracker === "jira" ? defaults.jira! : []),
+                  ...pullRequests,
+                  query,
+                ],
+                relay.url,
+                command,
+              );
+              expect(again.exitCode, again.output).toBe(2);
+              expect(count(again.output, connectQuestion), again.output).toBe(1);
+              expect(count(again.output, "Waiting for authentication callback")).toBe(1);
+            }
+            expect(fixture.config().defaults?.tracker).toBe(tracker);
+          } finally {
+            await relay.cleanup();
+          }
+        },
+        true,
+      ),
+    240_000,
+  );
+}
 
 ptyTest(
   "try mode: `devintern init` continues a setup stopped at the GitHub sign-in, without a query prompt",

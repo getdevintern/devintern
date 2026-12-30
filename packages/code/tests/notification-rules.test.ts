@@ -160,7 +160,65 @@ describe("escalated", () => {
     const rows = open("escalated");
     expect(rows).toHaveLength(1);
     expect(rows[0].count).toBe(1);
-    expect(rows[0].title).toContain("merge conflict in <path>");
+    expect(rows[0].title).toBe("Auto-merge left acme/web#7 open: merge conflict in src/a.ts");
+  });
+
+  const autoMergeMeta: RunMeta = {
+    origin: "auto_merge",
+    repo: "acme/web",
+    prNumber: 9,
+    prUrl: "https://github.com/acme/web/pull/9",
+  };
+  const titlePrefix = "Auto-merge left acme/web#9 open: ";
+
+  test("an auto-merge title keeps the reason readable and shortens it at a word", () => {
+    const reason =
+      "agent review: The PR changes how credentials are loaded:\n" +
+      "it deletes migrateLegacyCheckout, copyProjectSessionToWorkspace, readRepoEnv/mergeEnv " +
+      "and the state moves in 3 places at https://example.com/a (deadbeef1)";
+    finished(autoMergeMeta, "escalated", reason);
+    const [row] = open("escalated");
+    expect(row.title).toBe(
+      `${titlePrefix}agent review: The PR changes how credentials are loaded: it deletes ` +
+        "migrateLegacyCheckout,…",
+    );
+    expect(row.title).not.toMatch(/<(path|n|sha|url)>/);
+    expect(row.body).toBe(`acme/web#9: ${reason}`);
+  });
+
+  test("an auto-merge title keeps paths and numbers, and cuts one very long word", () => {
+    const runId = finished(autoMergeMeta, "escalated", "3 checks failed in src/a.ts");
+    expect(open("escalated")[0].title).toBe(`${titlePrefix}3 checks failed in src/a.ts`);
+    runs.finishRun(runId, "escalated", "x".repeat(200));
+    expect(open("escalated")[0].title).toBe(`${titlePrefix}${"x".repeat(119)}…`);
+  });
+
+  test("an auto-merge title redacts a secret before shortening the reason", () => {
+    const secret = `ghp_${"A1b2C3d4".repeat(5)}`;
+    const runId = finished(autoMergeMeta, "escalated", "start");
+    // The secret sits before, across, and just ahead of the shortening point.
+    for (const lead of [10, 60, 90, 100, 110, 116, 119]) {
+      runs.finishRun(runId, "escalated", `${"w ".repeat(lead / 2)}${secret} and more text`);
+      const [row] = open("escalated");
+      expect(row.title).not.toContain("ghp_");
+      expect(row.title).not.toContain("A1b2");
+    }
+  });
+
+  test("a second event on the same PR keeps one row that still names it", () => {
+    finished(autoMergeMeta, "escalated", "CI is failing");
+    finished(autoMergeMeta, "escalated", "Branch is behind main");
+    const rows = open("escalated");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].count).toBe(2);
+    expect(rows[0].title).toBe(`${titlePrefix}Branch is behind main`);
+  });
+
+  test("an auto-merge escalation without a reason still has a sensible title", () => {
+    const runId = finished(autoMergeMeta, "escalated");
+    expect(open("escalated")[0].title).toBe("Auto-merge left acme/web#9 open");
+    runs.finishRun(runId, "escalated", " \n ");
+    expect(open("escalated")[0].title).toBe("Auto-merge left acme/web#9 open");
   });
 
   test("closing one PR resolves only that PR's escalation, not its same-cause siblings", () => {

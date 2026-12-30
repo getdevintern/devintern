@@ -8,6 +8,7 @@
  * Pattern follows {@link TaskBackend} in `@devintern/pm`.
  */
 
+import type { AttachmentBudget } from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -155,15 +156,21 @@ export interface TaskTrackerClient {
   /**
    * Download all direct attachments on a task to a local directory.
    *
+   * @param budget - Limits shared by all attachment downloads of a run.
    * @returns Map from each attachment's `content` to its local path.
    */
-  downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>>;
+  downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>>;
 
   /** Download attachments referenced by URLs embedded in HTML content. */
   downloadAttachmentsFromContent(
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget?: AttachmentBudget,
   ): Promise<Map<string, string>>;
 
   // ------------------------------------------------------------------

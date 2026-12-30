@@ -53,6 +53,12 @@ function token(label: string, body: string, start = START): CredentialPattern {
 }
 
 /**
+ * The all-`X` license key from our own docs and help text. It is not a
+ * credential, so it stays readable, bare or as `LICENSE_KEY=<placeholder>`.
+ */
+const LICENSE_KEY_PLACEHOLDER = "CODE(?:-X{4}){4}(?![A-Za-z0-9])";
+
+/**
  * The shared list of credential shapes. Order matters: whole PEM blocks
  * before lone headers, `Bearer <token>` before JWTs so a bearer JWT stays
  * `Bearer [redacted]`.
@@ -90,6 +96,12 @@ export const CREDENTIAL_PATTERNS: readonly CredentialPattern[] = [
   token("sentry token", "sntry[su]_[A-Za-z0-9_=+/-]{20,}"),
   token("datadog token", "dd[sp]at_[A-Za-z0-9_-]{20,}"),
   token("polar token", "polar_[a-z]{2,4}_[A-Za-z0-9]{20,}"),
+  // Polar issues `<PREFIX>-<uppercase UUID>`; our docs show four groups of four.
+  // Fixed lengths keep tracker keys such as `CODE-1234` readable.
+  token(
+    "license key",
+    `(?!${LICENSE_KEY_PLACEHOLDER})CODE-(?:[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}|[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3})(?![A-Za-z0-9])`,
+  ),
   token("npm token", "npm_[A-Za-z0-9]{30,}"),
   token("google api key", "AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
   token("jwt", "eyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}", START_OF_RUN),
@@ -112,7 +124,7 @@ export const CREDENTIAL_PATTERNS: readonly CredentialPattern[] = [
 
 /** Key names whose assigned value is treated as a credential. */
 const SECRET_ASSIGNMENT_KEY =
-  /token|secret|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key/i;
+  /token|secret|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key|license[_-]?key/i;
 
 /**
  * How an assignment key relates to credentials:
@@ -143,6 +155,9 @@ function classifyAssignmentKey(rawKey: string): "secret" | "count-or-secret" | n
 
 /** A plain number, optionally quoted or followed by a separator (`4096,`). */
 const NUMERIC_VALUE = /^["']?\d[\d,._]*["']?[,;]?$/;
+
+/** A whole assigned value that is only the documented license key placeholder. */
+const PLACEHOLDER_VALUE = new RegExp(`^["'\`]?${LICENSE_KEY_PLACEHOLDER}[^A-Za-z0-9]*$`);
 
 /**
  * `KEY=value`, `KEY: value`, `"KEY": "value"`, and `?KEY=value` query
@@ -177,6 +192,7 @@ export function redactSecretAssignments(text: string): string {
     const found = value.exec(text);
     if (!found) continue;
     if (kind === "count-or-secret" && NUMERIC_VALUE.test(found[0])) continue;
+    if (PLACEHOLDER_VALUE.test(found[0])) continue;
     out += `${text.slice(copied, valueStart)}${REDACTED}`;
     copied = value.lastIndex;
     keys.lastIndex = copied;
@@ -226,7 +242,7 @@ export function redactText(text: string): string {
 
 /** Keys whose string values are dropped entirely when building context. */
 const SECRET_KEY_PATTERN =
-  /(token|secret|password|passwd|api[-_]?key|apikey|authorization|credential|private[-_]?key|cookie|session[-_]?id)/i;
+  /(token|secret|password|passwd|api[-_]?key|apikey|authorization|credential|private[-_]?key|license[-_]?key|cookie|session[-_]?id)/i;
 
 /**
  * Recursively scrub a context object: string values pass through

@@ -136,6 +136,8 @@ Because this hands teammates' code to the agent, each opted-in repo must set an 
 
 Set `auto_merge = true` to have the worker merge its own PRs once they are green and safe, so small docs fixes do not wait in a review queue; [teammates' PRs](#auto-merging-teammates-prs) can opt in too. It is off by default and GitHub-only. The [advisor](./advisor.md#worker-features) suggests turning it on when your workspace's history supports it.
 
+The dashboard's [Workspace page](./dashboard.md) shows the rules in effect: which paths always wait for a person, which merge without a review, and what each repository overrides.
+
 ```toml
 [workspace]
 auto_merge = true
@@ -270,6 +272,8 @@ When the agent concludes that no code change is right, the worker does not ask i
 When a GitHub Actions check fails on the base branch for the same reason, the worker does not repair it in each PR: it waits without using an attempt, then merges the fixed base into the PR to get a new CI result. If the base is still failing after 6 hours, it comments on the PR and leaves it to you.
 
 If the base branch is still running that check, the repair waits for its result for up to 15 minutes. The worker repairs the PR as usual when the base passes, when the PR has a failure of its own, or when it cannot read or compare the two results. With `conflict_resolution = "disabled"` it does not merge the base, so it repairs the PR once the base passes. GitLab MRs are always repaired without this check.
+
+When GitHub never started the failed jobs (for example, because of a failed payment or a spending limit), the worker does not start a repair or use an attempt. It comments once per commit, with GitHub's reason when the credential can read it (optional **Checks: Read** permission); fix the cause and re-run the checks.
 
 A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. **Actions: Write** is optional and only used to re-run failed jobs; without it, the worker hands such PRs to you right away. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 

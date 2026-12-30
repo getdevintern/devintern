@@ -31,8 +31,41 @@ export interface WorkspaceRepoView {
   defaultBranch?: string;
   prLabels?: string[];
   pipelineFile?: string;
+  /** The repository's own `max_open_prs` (`0`: no limit here); absent inherits the default. */
+  maxOpenPrs?: number;
   envFile?: WorkspaceEnvFileView;
   envKeys: string[];
+}
+
+/** What the merge gate applies, to the workspace or to one repository. */
+export interface WorkspaceAutoMergeRulesView {
+  safePaths: string[];
+  /** Configured deny globs, without the built-in ones. */
+  denyPaths: string[];
+  reviewPaths: string[];
+  policy: "strict" | "standard" | "relaxed" | "custom";
+  requireChecks: boolean;
+  hasReviewInstructions: boolean;
+  hasRules: boolean;
+  rulesFile?: string;
+}
+
+/** A repository that overrides at least one `auto_merge_*` setting. */
+export interface WorkspaceRepoAutoMergeView extends WorkspaceAutoMergeRulesView {
+  name: string;
+  overrides: string[];
+}
+
+export interface WorkspaceAutoMergeView extends WorkspaceAutoMergeRulesView {
+  enabled: boolean;
+  method: "merge" | "squash" | "rebase";
+  review: boolean;
+  recheckOnPush: boolean;
+  reviewLabel: string;
+  mergedLabel: string;
+  builtinDenyPaths: string[];
+  automationsOnly?: boolean;
+  repos: WorkspaceRepoAutoMergeView[];
 }
 
 export interface WorkspaceRoutingRule {
@@ -128,7 +161,11 @@ export interface WorkspaceConfigView {
     prLabels?: string[];
     pipelineFile?: string;
     pollIntervalSeconds: number;
+    /** `max_open_prs`; `0` or absent: no limit. */
+    maxOpenPrs?: number;
   };
+  /** Absent from workers that predate it. */
+  autoMerge?: WorkspaceAutoMergeView;
   /** Shared workspace `.env` (key names only). */
   sharedEnv: WorkspaceEnvFileView;
   teams: WorkspaceTeamView[];

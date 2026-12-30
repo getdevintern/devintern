@@ -20,7 +20,7 @@ import { shellQuote, workspaceEnvPrefixFor } from "../account/worker-pilot";
 
 import { trackFunnelStep, trackWorkerInitFailed } from "../observability/analytics";
 import { hasReachedFunnelStep } from "../observability/setup-funnel";
-import { asStartupChecks, renderReadinessReport } from "../observability/readiness";
+import { asStartupChecks } from "../observability/readiness";
 import type { ReadinessCheck } from "../observability/readiness";
 import { toReportCheck, queryMatchCount } from "../observability/readiness-json";
 import { collectWorkerDoctorChecks } from "../observability/worker-readiness";
@@ -49,11 +49,14 @@ import {
 } from "../workspace/paths";
 import {
   copyProjectSessionToWorkspace,
-  githubAppStep,
+  currentUser,
   licenseStep,
   relayStep,
   serviceStep,
+  workerSignInCommand,
 } from "./worker-init-activation";
+import { githubAppStep } from "./worker-init-github-app";
+import { wizardReadinessLines } from "./worker-init-closing";
 import { flagsSignInStep } from "./worker-init-flags-signin";
 import { readGitHubCliToken } from "./github-cli-token";
 import { pickReadyAgent } from "./worker-init-agent";
@@ -65,7 +68,7 @@ import { linearWizardConnect } from "./worker-init-linear";
 import { githubWizardConnect } from "./worker-init-github-signin";
 import { githubTokenStep } from "./worker-init-github-token";
 import { missingGitHubCredentialCheck } from "./worker-init-noninteractive-github";
-import { readinessBlockers } from "./worker-init-readiness-blockers";
+import { readinessBlockers, withSessionSignIn } from "./worker-init-readiness-blockers";
 import { hostStep, withoutRepeatedHostFailures } from "./worker-init-host";
 import { defaultDevinternLabelOps, labelEnv, labelPlan } from "./worker-init-label";
 import { ensurePlannedTasksDir, missingTasksDirFromError } from "./markdown-tasks-dir";
@@ -418,6 +421,10 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    // A warning, not a note: notes are left out of the `--json` report.
+    if (planned.plan.replacedQueryWarning) {
+      run.report.warnings.push(planned.plan.replacedQueryWarning);
+    }
     if (planned.plan.githubSignInPreferred) {
       run.report.warnings.push(
         "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +
@@ -550,6 +557,14 @@ async function promptReadyQuery(
       run.log("❌ A query is required — it defines what 'ready for the agent' means.");
       rejectQuery();
       continue;
+    }
+    if (run.connectTrackerLater) {
+      // Nothing can run the query or look up its labels before the connection.
+      void trackFunnelStep("query_checked", { result: "skipped", tracker: run.trackerType });
+      run.log(
+        `   Not checked yet: \`devintern worker doctor\` checks the query once ${run.trackerName} is connected.`,
+      );
+      break;
     }
     // Offer the devintern label only once the query works; the default query's is handled.
     const handled = isDefaultTaskQuery(run.trackerType, query) ? [DEVINTERN_LABEL] : [];
@@ -777,7 +792,7 @@ async function readinessStep(run: SetupRun): Promise<boolean> {
     try {
       checks = asStartupChecks(await run.deps.collectReadiness(run.workspaceDir));
       const shown = withoutRepeatedHostFailures(checks, run.host);
-      for (const line of renderReadinessReport(shown).lines) run.log(`   ${line}`);
+      for (const line of wizardReadinessLines(shown, run.workspaceDir)) run.log(`   ${line}`);
     } catch (error) {
       run.log(`   ⚠️  Could not run the checks: ${(error as Error).message}`);
       run.log("   Run `devintern worker doctor` to check readiness.");
@@ -785,9 +800,15 @@ async function readinessStep(run: SetupRun): Promise<boolean> {
     }
   }
   run.outcome.queryMatches = queryMatchCount(checks ?? []);
-  run.outcome.blockers = readinessBlockers(checks, run.outcome.licenseFailure).map((blocker) =>
-    installAgentBlocker(blocker, checks, run),
-  );
+  const signIn = workerSignInCommand(run.workspaceDir, { noRelay: run.deps.noRelay });
+  const blockers = readinessBlockers(checks, run.outcome.licenseFailure, {
+    signIn,
+    envPath: workspaceEnvPath(run.workspaceDir),
+  }).map((blocker) => installAgentBlocker(blocker, checks, run));
+  const signedOut =
+    blockers.some((blocker) => blocker.needsSession) &&
+    !(run.user ?? (await currentUser(run, run.workspaceDir)));
+  run.outcome.blockers = signedOut ? withSessionSignIn(blockers, signIn) : blockers;
   return true;
 }
 

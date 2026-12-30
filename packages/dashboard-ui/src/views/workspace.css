@@ -840,6 +840,93 @@ button.ws-key-more:hover {
   }
 }
 
+/* ---------- Auto-merge: path rules, then short facts ---------- */
+.ws-rule-card {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+.ws-rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.ws-rule {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 16px;
+  border-bottom: 1px solid color-mix(in oklch, var(--border), transparent 30%);
+  font-size: 0.8125rem;
+}
+
+.ws-rule dd {
+  min-width: 0;
+  color: var(--muted-foreground);
+}
+
+.ws-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ws-path {
+  display: inline-flex;
+  max-width: 100%;
+  min-height: 22px;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 0.75rem;
+}
+
+.ws-path code {
+  min-width: 0;
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.ws-path-note {
+  flex: none;
+  color: var(--subtle-foreground);
+  font-size: 0.6875rem;
+}
+
+.ws-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 12px 16px;
+  padding: 14px 16px 16px;
+}
+
+.ws-label-wrap {
+  max-width: 100%;
+  height: auto;
+  min-height: 22px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 767px) {
+  .ws-rule {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+
 /* ---------- Execution and policy: quiet definition groups ---------- */
 .ws-settings {
   display: grid;

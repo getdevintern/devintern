@@ -39,7 +39,8 @@
  * A regression is modelled like Sentry reports it: the list row's `substatus`
  * ({@link FakeSentryServer.updateIssue}) plus a `set_regression` entry in the
  * issue-details `activity` array ({@link FakeSentryServer.addRegression}).
- * {@link FakeSentryServer.issueDetailsRequestCount} counts the details reads.
+ * {@link FakeSentryServer.issueDetailsRequestCount} counts the details reads,
+ * and {@link FakeSentryServer.setIssueDetailsFailure} makes them fail.
  */
 
 /** Issue fields the product reads from a Sentry issue-list row. */
@@ -70,6 +71,8 @@ export interface FakeSentryOptions {
   organization?: string;
   /** Project slug accepted by the project-scoped list route. */
   project?: string;
+  /** More project slugs the list routes accept; they return the same issues. */
+  otherProjects?: string[];
   /** Override fields on the one seeded issue. Ignored when `issues` is set. */
   issue?: Partial<FakeSentryIssue>;
   /**
@@ -172,12 +175,13 @@ export class FakeSentryServer {
   readonly listRequests: FakeSentryListRequest[] = [];
 
   private readonly organization: string;
-  private readonly project: string;
+  private readonly projects: string[];
   private readonly issues: FakeSentryIssue[];
   private readonly expectedToken: string | undefined;
   private readonly authorizationHeaders: Array<string | null> = [];
   private rejectedAuth = 0;
   private issueListFailure: FakeSentryIssueListFailure | undefined;
+  private issueDetailsFailure: number | undefined;
   private readonly listAttempts: FakeSentryIssueListAttempt[] = [];
   private readonly comments: FakeSentryComment[] = [];
   private readonly attempts: FakeSentryCommentAttempt[] = [];
@@ -192,7 +196,7 @@ export class FakeSentryServer {
 
   constructor(options: FakeSentryOptions = {}) {
     this.organization = options.organization ?? "e2e-org";
-    this.project = options.project ?? "e2e-project";
+    this.projects = [options.project ?? "e2e-project", ...(options.otherProjects ?? [])];
     this.issues = options.issues
       ? options.issues.map((issue) => ({ ...DEFAULT_ISSUE, ...issue }))
       : [{ ...DEFAULT_ISSUE, ...options.issue }];
@@ -317,6 +321,11 @@ export class FakeSentryServer {
     this.issueListFailure = failure === undefined ? undefined : { ...failure };
   }
 
+  /** Answer later issue-details reads with `status`, or normally again with `undefined`. */
+  setIssueDetailsFailure(status: number | undefined): void {
+    this.issueDetailsFailure = validRejection(status);
+  }
+
   /** Every issue-list request the fake answered (any status), oldest first. */
   get issueListRequests(): FakeSentryIssueListAttempt[] {
     return this.listAttempts.map((attempt) => ({ ...attempt }));
@@ -396,7 +405,7 @@ export class FakeSentryServer {
     // The project list `worker connect sentry` reads to validate `--project`.
     const projects = path.match(/^\/api\/0\/organizations\/([^/]+)\/projects\/$/);
     if (method === "GET" && projects && decode(projects[1]) === this.organization) {
-      return json([{ slug: this.project }]);
+      return json(this.projects.map((slug) => ({ slug })));
     }
 
     const details = path.match(/^\/api\/0\/organizations\/([^/]+)\/issues\/([^/]+)\/$/);
@@ -426,7 +435,10 @@ export class FakeSentryServer {
       this.listAttempts.push({ status: 401, receivedAt: Date.now() });
       return json({ detail: "Invalid token" }, 401);
     }
-    if (organization !== this.organization || (project !== undefined && project !== this.project)) {
+    if (
+      organization !== this.organization ||
+      (project !== undefined && !this.projects.includes(project))
+    ) {
       this.listAttempts.push({ status: 404, receivedAt: Date.now() });
       return this.unmatched(
         "GET",
@@ -479,6 +491,9 @@ export class FakeSentryServer {
         path,
         `unexpected organization "${organization}" or issue id "${issueId}"`,
       );
+    }
+    if (this.issueDetailsFailure !== undefined) {
+      return json({ detail: rejectionDetail(this.issueDetailsFailure) }, this.issueDetailsFailure);
     }
     return json({
       ...issuePayload(issue),

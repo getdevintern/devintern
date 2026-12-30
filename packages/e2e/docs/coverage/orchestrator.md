@@ -122,9 +122,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern dashboard` API / `devintern worker` surface / `devintern mcp`
 - Status: `default`
-- Evidence: `tests/local/orchestrator-dashboard-enqueue.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-dashboard-enqueue.test.ts` from `packages/e2e`): with `allow_direct_delegation = false`, `enqueue_plan` is refused and the plan stays a draft with an empty queue; `enqueue`, `pause` and `resume` on an unknown plan id return 404 and change nothing; `POST /api/plans/:id/enqueue` activates the plan; a second POST returns the same tasks with `alreadyEnqueued: true` and queues nothing more; `pause` and `resume` move `supervisor.state` in `get_plan` from `idle` to `paused` and back; the worker then runs `a` before `b` and completes the plan with no supervisor turn
+- Evidence: `tests/local/orchestrator-dashboard-enqueue.test.ts` (`bun run --filter @devintern/e2e test`; single file: `bun test tests/local/orchestrator-dashboard-enqueue.test.ts` from `packages/e2e`): with `allow_direct_delegation = false`, `enqueue_plan` is refused and the plan stays a draft with an empty queue; `enqueue`, `pause` and `resume` on an unknown plan id return 404 and change nothing; `GET /api/plans/:id` carries each task's `brief` while the plan is a draft and none after enqueueing, and `get_plan` returns one only with `task`; `POST /api/plans/:id/enqueue` activates the plan; a second POST returns the same tasks with `alreadyEnqueued: true` and queues nothing more; `pause` and `resume` move `supervisor.state` in `get_plan` from `idle` to `paused` and back; the worker then runs `a` before `b` and completes the plan with no supervisor turn
 - Missing: The Enqueue button itself (browser), the worker-embedded dashboard for these routes, `act` access refusals, and the dashboard's cancel, instruct, answer and dismiss routes
-- Last reviewed: 2026-12-24
+- Last reviewed: 2026-12-29
 
 ### e2e-orchestrator-conformance-gaps-turn: a `gaps` verdict starts one supervisor turn that settles it
 

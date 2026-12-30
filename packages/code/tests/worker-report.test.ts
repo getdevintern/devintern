@@ -10,7 +10,9 @@ import { readChangeTexts } from "../src/lib/code-host/change-texts";
 import { buildPrBody } from "../src/lib/code-host/pr-body";
 import type { ChangeRequestIdentity } from "../src/lib/code-host/provider";
 import { backfillAgentPrCloseReasons } from "../src/lib/review/agent-pr-reconciler";
+import { InjectedTaskStore } from "../src/lib/state/injected-tasks";
 import { RunStore } from "../src/lib/state/run-recorder";
+import type { RunMeta } from "../src/lib/state/run-recorder";
 import { WorkerState } from "../src/lib/state/worker-state";
 import { runWorkerReport } from "../src/lib/worker/report-command";
 import { workspaceDbPath } from "../src/lib/workspace/paths";
@@ -333,6 +335,343 @@ Pull requests opened by DevIntern in Acme/storefront, Dec 1 to Dec 31, 2026 (Eur
         extra.includes("--offline") ? "acme/storefront/pull/1" : "Confidential change",
       );
     }
+  });
+
+  describe("why the work was done", () => {
+    const MERGED = "2026-12-03T10:00:00Z";
+    const SCHEDULED_KEY = "2026-12-01t04-30-28-024z";
+    const MONITOR_KEY = "acme-errors-web-1a";
+    let clock: number;
+
+    beforeEach(() => (clock = Date.parse("2026-12-01T00:00:00Z")));
+
+    const prUrl = (number: number) => `https://github.com/acme/storefront/pull/${number}`;
+
+    /** Record a finished run, a minute after the last thing recorded; `pr` is the one it names. */
+    function addRun(meta: RunMeta, pr?: number): number {
+      setSystemTime(new Date((clock += 60_000)));
+      const runs = new RunStore(workspaceDbPath(dir));
+      const id = runs.createRun({ repo: "web", ...meta });
+      if (pr) runs.setRunPr(id, { prNumber: pr, url: prUrl(pr) });
+      runs.finishRun(id, "succeeded");
+      runs.close();
+      setSystemTime(new Date(NOW));
+      return id;
+    }
+
+    const automationRun = (origin: "scheduled" | "manual" = "scheduled") =>
+      addRun({ origin, taskKey: SCHEDULED_KEY, automationId: "flaky-tests" });
+
+    /** Queue an ad-hoc task; an automation's own is also in its run outputs. */
+    function queueTask(
+      taskKey: string,
+      { recorded, ...task }: { parentRunId?: number; actor?: string; recorded?: boolean } = {},
+    ): void {
+      const tasks = new InjectedTaskStore(workspaceDbPath(dir));
+      const added = tasks.enqueue({
+        taskKey,
+        repo: "web",
+        title: taskKey,
+        body: "",
+        taskFile: "",
+        createdAt: (clock += 60_000),
+        ...task,
+      });
+      tasks.close();
+      if (!recorded) return;
+      const runs = new RunStore(workspaceDbPath(dir));
+      runs.addRunOutputs(task.parentRunId!, [
+        { kind: "injected_task", id: added.task.id, taskKey },
+      ]);
+      runs.close();
+    }
+
+    function sql(statement: string, ...values: (string | number)[]): void {
+      const db = new Database(workspaceDbPath(dir));
+      db.run(statement, values);
+      db.close();
+    }
+
+    function delegateSuggestion(runId: number, taskKey: string, actor: string): void {
+      sql(
+        `INSERT INTO run_suggestions (run_id, suggestion_id, kind, title, body, status, task_key, acted_by)
+         VALUES (?, ?, 'task', 't', 'b', 'delegated', ?, ?)`,
+        runId,
+        `${runId}-0`,
+        taskKey,
+        actor,
+      );
+    }
+
+    /** Merge PR 1 for this key, and report it with the task's key in its title. */
+    async function reportOne(taskKey: string, ticketUrl?: string) {
+      seed([{ number: 1, taskKey, ticketUrl, merged: MERGED }]);
+      gitHubHas({ 1: { title: `[${taskKey}] A change`, body: `Task ${taskKey}` } });
+      const json = JSON.parse((await run(...december, "--json")).stdout);
+      const { stdout: markdown } = await run(...december);
+      return { json, markdown, row: json.merged[0] };
+    }
+
+    const local = (taskKey: string, pr = 1) => addRun({ origin: "local", taskKey }, pr);
+
+    test.each<[string, () => string, string, boolean]>([
+      [
+        "a tracker ticket",
+        () => (addRun({ origin: "task", taskKey: "WEB-1" }, 1), "WEB-1"),
+        "requested",
+        true,
+      ],
+      [
+        "an ad-hoc task by a person",
+        () => (queueTask("local-a"), local("local-a"), "local-a"),
+        "requested",
+        false,
+      ],
+      [
+        "a scheduled run",
+        () => {
+          addRun({ origin: "scheduled", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 1);
+          return SCHEDULED_KEY;
+        },
+        "maintenance",
+        false,
+      ],
+      [
+        "an automation started by hand",
+        () => {
+          addRun({ origin: "manual", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 1);
+          return SCHEDULED_KEY;
+        },
+        "maintenance",
+        false,
+      ],
+      [
+        "a monitored error",
+        () => (addRun({ origin: "error_monitor", taskKey: MONITOR_KEY }, 1), MONITOR_KEY),
+        "error_fix",
+        false,
+      ],
+      [
+        "a task a scheduled run queued",
+        () => {
+          queueTask("local-a", { parentRunId: automationRun(), recorded: true });
+          local("local-a");
+          return "local-a";
+        },
+        "maintenance",
+        false,
+      ],
+      [
+        "a task a scheduled run queued, whose queue row was pruned",
+        () => {
+          queueTask("local-a", { parentRunId: automationRun("manual"), recorded: true });
+          local("local-a");
+          sql("DELETE FROM injected_tasks");
+          return "local-a";
+        },
+        "maintenance",
+        false,
+      ],
+      [
+        "a suggestion delegated in the dashboard",
+        () => {
+          const parentRunId = automationRun();
+          queueTask("local-a", { parentRunId, actor: "dashboard:local" });
+          delegateSuggestion(parentRunId, "local-a", "dashboard:local");
+          local("local-a");
+          return "local-a";
+        },
+        "requested",
+        false,
+      ],
+      [
+        "a suggestion delegated in the terminal",
+        () => {
+          const parentRunId = automationRun();
+          queueTask("local-a", { parentRunId, actor: "local:add" });
+          delegateSuggestion(parentRunId, "local-a", "local:add");
+          local("local-a");
+          return "local-a";
+        },
+        "requested",
+        false,
+      ],
+      [
+        "a delegated suggestion whose queue row was pruned",
+        () => {
+          const parentRunId = automationRun();
+          queueTask("local-a", { parentRunId, actor: "dashboard:local" });
+          delegateSuggestion(parentRunId, "local-a", "dashboard:local");
+          local("local-a");
+          sql("DELETE FROM injected_tasks");
+          return "local-a";
+        },
+        "requested",
+        false,
+      ],
+      [
+        "a suggestion of another run that a scheduled run delegated",
+        () => {
+          const suggestedBy = automationRun();
+          queueTask("local-a", { parentRunId: automationRun(), recorded: true });
+          delegateSuggestion(suggestedBy, "local-a", "local:add");
+          local("local-a");
+          return "local-a";
+        },
+        "maintenance",
+        false,
+      ],
+      [
+        "a task a tracker run queued",
+        () => {
+          const parentRunId = addRun({ origin: "task", taskKey: "WEB-9" });
+          queueTask("local-a", { parentRunId, recorded: true });
+          local("local-a");
+          return "local-a";
+        },
+        "requested",
+        false,
+      ],
+      [
+        "a person's pruned task whose key an automation used again",
+        () => {
+          local("local-a");
+          queueTask("local-a", { parentRunId: automationRun(), recorded: true });
+          return "local-a";
+        },
+        "requested",
+        false,
+      ],
+      ["an unknown origin with a tracker's key", () => "WEB-1", "requested", true],
+      ["an unknown origin with a scheduled key", () => SCHEDULED_KEY, "requested", false],
+      ["an unknown origin with a monitor's key", () => MONITOR_KEY, "requested", false],
+    ])("%s", async (_name, record, kind, hasTicket) => {
+      const taskKey = record();
+      const { json, markdown, row } = await reportOne(taskKey);
+      expect(row).toMatchObject({ kind, title: "A change" });
+      expect(row.ticket).toEqual(hasTicket ? { key: taskKey, url: null } : null);
+      expect(json.version).toBe(1);
+      expect(json.counts).toMatchObject({
+        merged: 1,
+        tickets: hasTicket ? 1 : 0,
+        mergedByKind: { requested: 0, error_fix: 0, maintenance: 0, [kind]: 1 },
+      });
+      if (!hasTicket) expect(JSON.stringify(json) + markdown).not.toContain(taskKey);
+      expect(markdown).not.toMatch(/flaky-tests|agent run/i);
+      const heading = {
+        requested: "Merged",
+        error_fix: "Error fixes",
+        maintenance: "Scheduled maintenance",
+      };
+      expect([...markdown.matchAll(/^## (.+)$/gm)].map((match) => match[1])).toEqual([
+        heading[kind as keyof typeof heading],
+      ]);
+    });
+
+    test("later runs on the PR do not change its kind", async () => {
+      addRun({ origin: "task", taskKey: "WEB-1" }, 1);
+      addRun({ origin: "ci_fix" }, 1);
+      addRun({ origin: "scheduled", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 1);
+      expect((await reportOne("WEB-1")).row).toMatchObject({
+        kind: "requested",
+        ticket: { key: "WEB-1" },
+      });
+    });
+
+    test("a CI repair does not turn maintenance into requested work", async () => {
+      addRun({ origin: "scheduled", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 1);
+      addRun({ origin: "ci_fix" }, 1);
+      expect((await reportOne(SCHEDULED_KEY)).row.kind).toBe("maintenance");
+    });
+
+    test("a database from before automations and suggestions still gives a report", async () => {
+      addRun({ origin: "task", taskKey: "WEB-1" }, 1);
+      sql("DROP INDEX idx_runs_automation_id");
+      sql("ALTER TABLE runs DROP COLUMN automation_id");
+      sql("DROP TABLE run_suggestions");
+      sql("DROP TABLE run_outputs");
+      const { row } = await reportOne("WEB-1");
+      expect(row).toMatchObject({ kind: "requested", ticket: { key: "WEB-1" } });
+    });
+
+    test("the merged list is split by kind, and the summary counts each section", async () => {
+      addRun({ origin: "task", taskKey: "WEB-1" }, 1);
+      addRun({ origin: "scheduled", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 2);
+      addRun({ origin: "error_monitor", taskKey: MONITOR_KEY }, 3);
+      addRun({ origin: "scheduled", taskKey: "2026-12-02t04-30-28-024z", automationId: "deps" }, 4);
+      addRun({ origin: "task", taskKey: "WEB-1" }, 5);
+      addRun({ origin: "scheduled", taskKey: "2026-12-03t04-30-28-024z", automationId: "deps" }, 6);
+      seed([
+        { number: 1, taskKey: "WEB-1", merged: "2026-12-03T10:00:00Z" },
+        { number: 2, taskKey: SCHEDULED_KEY, merged: "2026-12-04T10:00:00Z" },
+        { number: 3, taskKey: MONITOR_KEY, merged: "2026-12-05T10:00:00Z" },
+        { number: 4, taskKey: "2026-12-02t04-30-28-024z", merged: "2026-12-06T10:00:00Z" },
+        { number: 5, taskKey: "WEB-1", merged: "2026-12-07T10:00:00Z" },
+        { number: 6, taskKey: "2026-12-03t04-30-28-024z", opened: "2026-12-08T10:00:00Z" },
+      ]);
+      gitHubHas({
+        1: { title: "[WEB-1] Total" },
+        2: { title: `[${SCHEDULED_KEY}] Repair a test` },
+        3: { title: `[${MONITOR_KEY}] Handle an empty cart` },
+        // A confidential change stays neutral in its own section.
+        4: {
+          title: "Confidential change",
+          body: buildPrBody({ taskKey: "x", taskSummary: SECRET, confidential: true }),
+        },
+        5: { title: "[WEB-1] Total again" },
+        6: { title: "[2026-12-03t04-30-28-024z] Bump packages" },
+      });
+      const { stdout, stderr } = await run(...december);
+      expect(stderr).toBe("");
+      expect(stdout).toBe(`# web: delivered in December 2026
+
+2 pull requests merged for requested work, for 1 ticket. 1 fixed an error found by monitoring. 2 were scheduled maintenance. 1 is waiting for review.
+
+## Requested work
+
+| Date | Change | Ticket | Pull request |
+| --- | --- | --- | --- |
+| Dec 3 | Total | WEB-1 | [#1](${prUrl(1)}) |
+| Dec 7 | Total again | WEB-1 | [#5](${prUrl(5)}) |
+
+## Error fixes
+
+| Date | Change | Pull request |
+| --- | --- | --- |
+| Dec 5 | Handle an empty cart | [#3](${prUrl(3)}) |
+
+## Scheduled maintenance
+
+| Date | Change | Pull request |
+| --- | --- | --- |
+| Dec 4 | Repair a test | [#2](${prUrl(2)}) |
+| Dec 6 | Confidential change | [#4](${prUrl(4)}) |
+
+## Waiting for review
+
+| Opened | Change | Ticket | Pull request |
+| --- | --- | --- | --- |
+| Dec 8 | Bump packages |  | [#6](${prUrl(6)}) |
+
+Pull requests opened by DevIntern in Acme/storefront, Dec 1 to Dec 31, 2026 (Europe/Berlin).
+`);
+      const json = JSON.parse((await run(...december, "--json")).stdout);
+      expect(json.counts).toEqual({
+        merged: 5,
+        mergedByKind: { requested: 2, error_fix: 1, maintenance: 2 },
+        tickets: 1,
+        waiting: 1,
+        closed: 0,
+      });
+      expect(json.waiting[0]).toMatchObject({ kind: "maintenance", ticket: null });
+    });
+
+    test("without requested work the first sentence says what is counted", async () => {
+      addRun({ origin: "scheduled", taskKey: SCHEDULED_KEY, automationId: "flaky-tests" }, 1);
+      expect((await reportOne(SCHEDULED_KEY)).markdown).toContain(
+        "\n\n1 pull request was scheduled maintenance.\n\n## Scheduled maintenance\n",
+      );
+    });
   });
 
   test("closed PRs with an unrecorded outcome are left out and mentioned on stderr", async () => {

@@ -98,12 +98,203 @@ describe("compareFailureCauses", () => {
     expect(compare(log, log)).toBe("unsure");
   });
 
+  type Failure = [test: string, position?: number];
+  const jest = (failures: Failure[], { passed = 3, time = "5 ms", verbose = false } = {}) =>
+    [
+      `FAIL src/math.test.js (${time})`,
+      ...(verbose ? failures.map(([name]) => `    ✕ ${name} (${time})`) : []),
+      ...failures.map(
+        ([name, line = 4]) =>
+          `  ● math › ${name}\n\n    expect(received).toBe(expected)\n\n      at src/math.test.js:${line}:19`,
+      ),
+      "",
+      "Test Suites: 1 failed, 1 total",
+      `Tests:       ${failures.length} failed, ${passed} passed, ${failures.length + passed} total`,
+      `Time:        ${time}`,
+    ].join("\n");
+  const goBuild = (errors: string[]) =>
+    `# example.com/pkg\n${errors.join("\n")}\nFAIL\texample.com/pkg [build failed]\nFAIL`;
+  const goTest = (names: string[], time = "0.00s") =>
+    `${names.map((name) => `--- FAIL: ${name} (${time})\n    a_test.go:9: wrong`).join("\n")}\n` +
+    `FAIL\nFAIL\texample.com/pkg\t${time}\nFAIL`;
+  const oxlint = (files: string[], line = 1) =>
+    files
+      .map(
+        (file) =>
+          `  × eslint(no-debugger): \`debugger\` statement is not allowed\n   ╭─[${file}:${line}:1]\n ${line} │ debugger;\n   ╰────\n`,
+      )
+      .join("\n") + `\nFound 0 warnings and ${files.length} errors.`;
+  const crashed = (error: string) =>
+    `FAIL src/a.test.js\n  ● Test suite failed to run\n\n    ${error}\n\nTest Suites: 1 failed, 1 total`;
+  const later = { passed: 9, time: "1.2 s" };
+  /** Jest 29's output for a file it cannot parse, with the explanation and stack shortened. */
+  const unparsed = (details: string) =>
+    [
+      "FAIL src/a.test.js",
+      "  ● Test suite failed to run",
+      "",
+      "    Jest encountered an unexpected token",
+      "",
+      "    Jest failed to parse a file. This happens e.g. when your code or its dependencies use non-standard JavaScript syntax.",
+      "",
+      "    Here's what you can do:",
+      "     • If you are trying to use TypeScript, see https://jestjs.io/docs/getting-started#using-typescript",
+      "",
+      "    Details:",
+      "",
+      details,
+      "",
+      "      at Parser.toParseError [as raise] (node_modules/@babel/parser/src/tokenizer/index.ts:1564:19)",
+      "",
+      "Test Suites: 1 failed, 1 total",
+      "Tests:       0 total",
+    ].join("\n");
+  const babel = (file: string, source: string, line = 1) =>
+    unparsed(
+      `    SyntaxError: /home/runner/work/a/a/src/${file}: Unexpected token (${line}:6)\n\n` +
+        `    > ${line} | ${source}\n        |       ^\n      ${line + 1} |`,
+    );
+  const untransformed = (source: string, message: string, line = 1) =>
+    unparsed(
+      `    /home/runner/work/a/a/src/a.js:${line}\n    ${source}\n          ^^^^^^\n\n` +
+        `    SyntaxError: ${message}`,
+    );
+  const IMPORT = "Cannot use import statement outside a module";
+  const WRAPPER =
+    '({"Object.<anonymous>":function(module,exports,require,__dirname,__filename,jest){';
+  const gotestsum = (names: string[], time = "12ms") =>
+    [
+      `✖  pkg (${time})`,
+      "",
+      "=== Failed",
+      ...names.map((name) => `=== FAIL: pkg ${name} (0.00s)\n    a_test.go:9: wrong`),
+      "",
+      `DONE 3 tests, ${names.length} failures in 0.5s`,
+    ].join("\n");
+
+  test.each([
+    [
+      "a second Jest test",
+      jest([["adds"], ["own"]]),
+      jest([["adds"]]),
+      jest([["adds", 40]], later),
+    ],
+    ["another Jest test", jest([["own"]]), jest([["adds"]]), jest([["adds", 40]], later)],
+    [
+      "a verbose Jest test",
+      jest([["adds"], ["own"]], { verbose: true }),
+      jest([["adds"]], { verbose: true }),
+      jest([["adds", 40]], { ...later, verbose: true }),
+    ],
+    [
+      "a second Go compile error",
+      goBuild(["pkg/a.go:3:2: undefined: base", "pkg/b.go:9:2: undefined: own"]),
+      goBuild(["pkg/a.go:3:2: undefined: base"]),
+      goBuild(["pkg/a.go:30:7: undefined: base"]),
+    ],
+    [
+      "a Go test",
+      goTest(["TestBase", "TestOwn"]),
+      goTest(["TestBase"]),
+      goTest(["TestBase"], "1.50s"),
+    ],
+    ["an Oxlint file", oxlint(["src/b.ts"]), oxlint(["src/a.ts"]), oxlint(["src/a.ts"], 7)],
+    [
+      "a crashed Jest suite",
+      crashed("Cannot find module './own' from 'src/a.test.js'"),
+      crashed("Cannot find module './base' from 'src/a.test.js'"),
+      crashed("Cannot find module './base' from 'src/a.test.js'"),
+    ],
+    [
+      "a syntax error in another file",
+      babel("y.js", "const = 3;"),
+      babel("x.js", "const = 3;"),
+      babel("x.js", "const = 3;", 8),
+    ],
+    [
+      "another syntax error in the same file",
+      babel("x.js", "function ( {"),
+      babel("x.js", "const = 3;"),
+      babel("x.js", "const = 3;", 8),
+    ],
+    [
+      "an untransformed syntax error",
+      untransformed("const = 3;", "Unexpected token '='"),
+      untransformed(`${WRAPPER}import a from "./b";`, IMPORT),
+      untransformed('import a from "./b";', IMPORT, 8),
+    ],
+    [
+      "a gotestsum test",
+      gotestsum(["TestOwn"]),
+      gotestsum(["TestBase"]),
+      gotestsum(["TestBase"], "1.5s"),
+    ],
+  ])("%s of its own is not inherited", (_name, ours, base, inherited) => {
+    expect(compare(ours, base)).toBe("different");
+    expect(compare(inherited, base)).toBe("same");
+  });
+
+  test.each([
+    "FAIL src/math.test.js",
+    "FAIL src/math.test.js (5.2 s)\nTest Suites: 1 failed, 1 total\nTests:       1 failed, 1 total",
+    goBuild([]),
+    "FAIL\texample.com/pkg\t0.01s",
+    "FAIL src/a.test.js\n  ● Test suite failed to run",
+    "FAIL src/a.test.js\n  ● Test suite failed to run\n\n    Jest encountered an unexpected token",
+    "✖  pkg (12ms)",
+    // A panic in init or TestMain: gotestsum's header has no test name.
+    "✖  pkg (12ms)\n\n=== Failed\n=== FAIL: pkg  (0.00s)\npanic: boom\nFAIL\tpkg\t0.01s",
+    "=== FAIL: pkg  (re-run 1) (0.00s)",
+  ])("a failing file or package alone is never a match: %s", (log) => {
+    expect(compare(log, log)).toBe("unsure");
+  });
+
   test("a log that states no cause is never a match", () => {
     const bare =
       'error: script "x" exited with code 1\n##[error]Process completed with exit code 1.';
     expect(compare(bare, bare)).toBe("unsure");
     expect(compare("", "")).toBe("unsure");
     expect(compareFailureCauses([], [])).toBe("unsure");
+  });
+
+  const exit = "##[error]Process completed with exit code 1.";
+  const BUNDLE = "Bundle size exceeds limit by 12 kB";
+  const SECRET = "Deploy step: missing secret FOO";
+  const notices = [
+    ["the Next.js legend", "●  (SSG)     prerendered as static HTML (uses getStaticProps)"],
+    ["a Jest validation warning", "● Validation Warning:"],
+    ["a Jest deprecation warning", "● Deprecation Warning:"],
+    ["a Jest source map warning", "● Invalid source map:"],
+    ["a Jest open handle", "  ●  TCPSERVERWRAP"],
+  ];
+
+  test.each(notices)("%s never identifies a failure", (_name, notice) => {
+    expect(compare(`${notice}\n${BUNDLE}\n${exit}`, `${notice}\n${SECRET}\n${exit}`)).toBe(
+      "unsure",
+    );
+  });
+
+  test.each(notices)("beside %s, the real cause alone decides", (_name, notice) => {
+    const real = "  ● math › adds";
+    expect(compare(`${notice}\n${real}`, real)).toBe("same");
+    expect(compare(`${notice}\n${real}`, `${notice}\n  ● math › own`)).toBe("different");
+  });
+
+  test.each([
+    "● Validation Error:",
+    "● Reporter Validation Error:",
+    "● Unrecognized CLI Parameter:",
+    "● Multiple configurations found:",
+    "● Invalid transformer module:",
+    "  ●  Cannot log after tests are done. Did you forget to wait for something async in your test?",
+    '  ●  process.exit called with "1"',
+  ])("a Jest error title shared by unrelated failures is never a match alone: %s", (title) => {
+    expect(compare(`${title}\n${BUNDLE}`, `${title}\n${SECRET}`)).toBe("unsure");
+    expect(compare(`(fail) a > b\n${title}`, "(fail) a > b")).toBe("different");
+  });
+
+  test("a top-level Jest test name identifies a failure", () => {
+    expect(compare("  ● adds numbers", "  ● adds numbers")).toBe("same");
   });
 
   test("the failed jobs must be the same ones", () => {

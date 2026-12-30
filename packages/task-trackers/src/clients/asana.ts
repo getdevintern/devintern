@@ -60,7 +60,7 @@ export interface AsanaTaskDetail extends AsanaTask {
   /** Rich-text HTML notes. */
   html_notes?: string;
   completed?: boolean;
-  assignee?: { name?: string } | null;
+  assignee?: { gid?: string; name?: string } | null;
   created_by?: { name?: string } | null;
   created_at?: string;
   modified_at?: string;
@@ -123,7 +123,7 @@ const E2E_ASANA_ENV = Object.freeze({
 
 /** Fields requested for detailed task reads. */
 const TASK_DETAIL_FIELDS =
-  "name,notes,html_notes,completed,permalink_url,assignee.name,created_at,modified_at,created_by.name,tags.gid,tags.name,memberships.project.gid,memberships.project.name,memberships.section.gid,memberships.section.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.number_value";
+  "name,notes,html_notes,completed,permalink_url,assignee.gid,assignee.name,created_at,modified_at,created_by.name,tags.gid,tags.name,memberships.project.gid,memberships.project.name,memberships.section.gid,memberships.section.name,custom_fields.gid,custom_fields.name,custom_fields.type,custom_fields.number_value";
 
 /**
  * Normalize an Asana API base URL.
@@ -217,6 +217,8 @@ export interface AsanaTaskFilters {
  * Parse the `--query` mini-syntax used for Asana batch selection, e.g.
  * `project:12345 section:"To Do" assignee:me completed:false login bug`.
  * Remaining free text matches against task names (case-insensitive).
+ * `assignee:me` means the owner of the API token; any other assignee value
+ * matches part of the assignee's name.
  */
 export function parseAsanaTaskFilters(query: string): AsanaTaskFilters {
   const filters: AsanaTaskFilters = {};
@@ -793,6 +795,19 @@ export class AsanaClient {
   }
 
   /**
+   * GID of the user who owns the API token.
+   *
+   * @throws When the request fails or returns no user GID.
+   */
+  private async getOwnUserGid(): Promise<string> {
+    const user = await this.request<{ gid?: string }>("/users/me?opt_fields=gid");
+    if (!user.gid) {
+      throw new Error("Cannot resolve assignee:me: Asana returned no user for this API token");
+    }
+    return user.gid;
+  }
+
+  /**
    * List tasks in a project with basic filters, client-side filtered.
    *
    * Uses project task listing instead of the workspace search endpoint,
@@ -801,7 +816,8 @@ export class AsanaClient {
    *
    * @param filters - Parsed filters (see {@link parseAsanaTaskFilters}).
    * @returns Matching tasks and total count of returned tasks.
-   * @throws When no project GID is available or the API request fails.
+   * @throws When no project GID is available, the API request fails, or
+   *   `assignee:me` cannot be resolved to the token owner.
    */
   async searchTasks(
     filters: AsanaTaskFilters,
@@ -811,6 +827,10 @@ export class AsanaClient {
         "Asana task search requires a project. Pass project:<gid> in the query or set ASANA_DEFAULT_PROJECT_GID.",
       );
     }
+
+    const assignee = filters.assignee?.toLowerCase();
+    // Resolved before filtering so a failed lookup never widens the result.
+    const ownGid = assignee === "me" ? await this.getOwnUserGid() : undefined;
 
     const tasks = await this.request<AsanaTaskDetail[]>(
       `/projects/${filters.projectGid}/tasks?opt_fields=${TASK_DETAIL_FIELDS}&limit=100`,
@@ -826,9 +846,11 @@ export class AsanaClient {
         );
         if (!inSection) return false;
       }
-      if (filters.assignee && filters.assignee !== "me") {
+      if (ownGid) {
+        if (task.assignee?.gid !== ownGid) return false;
+      } else if (assignee) {
         const name = task.assignee?.name?.toLowerCase() || "";
-        if (!name.includes(filters.assignee.toLowerCase())) return false;
+        if (!name.includes(assignee)) return false;
       }
       if (filters.text) {
         if (!task.name.toLowerCase().includes(filters.text.toLowerCase())) return false;

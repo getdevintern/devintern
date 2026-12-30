@@ -5,7 +5,7 @@
  * | Method | Path                       | Level | Purpose                                      |
  * | ------ | -------------------------- | ----- | -------------------------------------------- |
  * | GET    | `/api/plans`               | read  | `{ plans }`, newest first, with progress     |
- * | GET    | `/api/plans/:id`           | read  | the plan, its tasks with live status, events |
+ * | GET    | `/api/plans/:id`           | read  | the plan, its tasks with live status (a draft's with their brief), events |
  * | POST   | `/api/plans/:id/enqueue`   | act   | enqueue a draft plan (idempotent)            |
  * | POST   | `/api/plans/:id/cancel`    | act   | cancel; optional `{ reason }`                |
  * | POST   | `/api/plans/:id/pause`     | act   | pause the supervisor (no retries or turns)   |

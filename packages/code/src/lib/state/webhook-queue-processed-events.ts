@@ -19,11 +19,16 @@ export function hasProcessedEvent(db: Database, source: string, externalId: stri
  *
  * @returns `true` when this call inserted the record (it owns the claim)
  */
-export function insertProcessedEvent(db: Database, source: string, externalId: string): boolean {
+export function insertProcessedEvent(
+  db: Database,
+  source: string,
+  externalId: string,
+  processedAt: number = Date.now(),
+): boolean {
   const result = db.run(
     `INSERT INTO processed_events (source, external_id, processed_at) VALUES (?, ?, ?)
        ON CONFLICT(source, external_id) DO NOTHING`,
-    [source, externalId, Date.now()],
+    [source, externalId, processedAt],
   );
   return result.changes === 1;
 }
@@ -46,6 +51,54 @@ export function latestProcessedEventAt(
     )
     .get(source, externalId, prefix, prefix);
   return row?.at ?? null;
+}
+
+/** A regression of an already handled event id, claimed under its own derived id. */
+export interface RegressionClaim {
+  /** Id to insert, `<externalId><suffix>…`. */
+  key: string;
+  externalId: string;
+  suffix: string;
+  /** Epoch ms of the regression. */
+  regressedAt: number;
+  /** Handling time to record. */
+  processedAt: number;
+}
+
+/**
+ * Record a regression as handled unless it already is: the id or one derived
+ * from it was recorded at or after the regression. One statement, so two
+ * processes holding different regression times cannot both win.
+ *
+ * @returns `true` when this call inserted the record (it owns the claim)
+ */
+export function insertRegressionEvent(
+  db: Database,
+  source: string,
+  claim: RegressionClaim,
+): boolean {
+  const prefix = claim.externalId + claim.suffix;
+  const result = db.run(
+    `INSERT INTO processed_events (source, external_id, processed_at)
+       SELECT ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM processed_events
+         WHERE source = ? AND (external_id = ? OR substr(external_id, 1, length(?)) = ?)
+           AND processed_at >= ?
+       )
+       ON CONFLICT(source, external_id) DO NOTHING`,
+    [
+      source,
+      claim.key,
+      claim.processedAt,
+      source,
+      claim.externalId,
+      prefix,
+      prefix,
+      claim.regressedAt,
+    ],
+  );
+  return result.changes === 1;
 }
 
 /** Withdraw a handled record so the event id can be claimed again. */

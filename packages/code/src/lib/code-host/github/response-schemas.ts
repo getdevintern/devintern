@@ -284,9 +284,16 @@ const actionJobSchema: z.ZodType<ActionJob> = z.looseObject({
   name: text,
   status: text,
   conclusion: nullableText,
+  runner_id: z.number().nullish().catch(undefined),
+  steps: z.array(z.unknown()).nullish().catch(undefined),
 });
 
 export const actionJobsSchema = z.object({ jobs: listOf(actionJobSchema) });
+
+/** Annotations of one check run, where GitHub says why a job did not start. */
+export const checkAnnotationsSchema = listOf(
+  z.looseObject({ annotation_level: text, message: text }),
+);
 
 /**
  * A changed file. An unreadable file or path becomes `""`, which the merge gate

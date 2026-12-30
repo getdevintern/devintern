@@ -66,7 +66,7 @@ import { DEFAULT_MARKDOWN_TASKS_DIR, createMarkdownTasksDir } from "./markdown-t
 import type { GitHubCliToken } from "./github-cli-token";
 import { askLinearTeamKey, chooseLinearCredential } from "./linear-credential-prompt";
 import type { LinearWizardConnect } from "./linear-credential-prompt";
-import { askGitHubCredential } from "./github-credential-prompt";
+import { askGitHubCredential, usesGitHubSignIn } from "./github-credential-prompt";
 import type { GitHubWizardConnect } from "./github-credential-prompt";
 import {
   checkGitHubIssues,
@@ -431,7 +431,8 @@ async function promptGitHubPrToken(options: {
 
 /**
  * Ask the chosen tracker's settings and check the connection. For Linear with
- * `linear`, an OAuth connection replaces the API key prompt and its check.
+ * `linear`, an OAuth connection replaces the API key prompt and its check. A
+ * connection left for after setup is not checked either.
  */
 async function collectTrackerCredentials(options: {
   trackerId: string;
@@ -461,7 +462,7 @@ async function collectTrackerCredentials(options: {
     trackerId === "linear" &&
     !reusedExisting &&
     linear &&
-    (await chooseLinearCredential(linear, prompt, log)) === "oauth"
+    (await chooseLinearCredential(linear, prompt, log)) !== "api-key"
   ) {
     await askLinearTeamKey(linear, { prompt, log }, values);
     return;
@@ -497,7 +498,7 @@ async function collectTrackerCredentials(options: {
           ),
         )
       : "token";
-  if (githubChoice === "oauth") return;
+  if (usesGitHubSignIn(githubChoice)) return;
 
   if (!reusedExisting) {
     // The GitHub tracker needs a token; offer a signed-in `gh` session before
@@ -779,7 +780,7 @@ export async function updateTrackerCredentials(options: {
           return promptSteps(rest, prompt, log, values, promptSecret);
         })
       : "token";
-  if (githubChoice === "oauth") {
+  if (usesGitHubSignIn(githubChoice)) {
     // The sign-in is the credential: there is no token to ask for or probe.
     return saveTrackerUpdates(options, originalContent, values, { ...existing, ...values });
   }

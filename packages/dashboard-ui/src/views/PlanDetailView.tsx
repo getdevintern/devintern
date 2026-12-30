@@ -1,10 +1,14 @@
-import { useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { AskAboutPlan } from "@/components/plans/AskAboutPlan";
+import { PrStateLabel } from "@/components/PrStateLabel";
 import { EmptyState, StatusPill } from "@/components/shared";
+import { DraftActions } from "@/components/plans/DraftActions";
+import { MergeWaits } from "@/components/plans/MergeWaits";
 import { describeEvent, isSupervisorAction } from "@/components/plans/plan-events";
+import { PrLink } from "@/components/plans/PrLink";
 import { SupervisorPanel } from "@/components/plans/SupervisorPanel";
+import { TaskBrief } from "@/components/plans/TaskBrief";
 import { TaskResolution } from "@/components/plans/TaskResolution";
 import type { InstructHandler } from "@/components/plans/SupervisorPanel";
 import {
@@ -21,11 +25,13 @@ import { useAccessGate } from "@/lib/access";
 import { usePoll } from "@/lib/api";
 import { isDemoMode } from "@/lib/demo";
 import { CodeAndLinks, Markdown, MarkdownText } from "@/lib/markdown";
+import { mergeWaits, openPrCount, prName, prNumber, waitingReasonParts } from "@/lib/plan-waits";
 import {
   answerQuestion,
   dismissQuestion,
   cancelPlan,
   dependencyOutline,
+  enqueuePlan,
   instructSupervisor,
   pausePlan,
   planUrl,
@@ -108,17 +114,55 @@ function InterfaceBlock({ review }: { review: PlanInterfaceReview }) {
   );
 }
 
+/** A task's PR: its number and recorded state, or a plain link without one. */
+function TaskPr({ task }: { task: PlanTaskView }) {
+  const { prUrl, prState } = task.result ?? {};
+  if (!prUrl) return null;
+  if (!prState) return <PrLink url={prUrl}>Pull request</PrLink>;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <PrLink url={prUrl}>{prName(prUrl)}</PrLink>
+      <PrStateLabel
+        pr={{ state: prState, prNumber: prNumber(prUrl) ?? 0 }}
+        named={false}
+        // Done work that will never land must not read as a success.
+        tone={task.status === "done" && prState === "closed" ? "danger" : undefined}
+      />
+    </span>
+  );
+}
+
+function WaitingReason({ task, tasks }: { task: PlanTaskView; tasks: PlanTaskView[] }) {
+  if (!task.waitingReason) return null;
+  return (
+    <span data-testid="waiting-reason" className="min-w-0 break-words">
+      {waitingReasonParts(task, tasks).map((part, index) =>
+        part.prUrl ? (
+          // oxlint-disable-next-line react/no-array-index-key -- parts of one string, never reordered
+          <PrLink key={index} url={part.prUrl}>
+            {part.text}
+          </PrLink>
+        ) : (
+          part.text
+        ),
+      )}
+    </span>
+  );
+}
+
 function TaskRow({
   task,
+  tasks,
   depth,
   questions,
 }: {
   task: PlanTaskView;
+  /** Every task of the plan, to name the ones this task waits for. */
+  tasks: PlanTaskView[];
   depth: number;
   /** The plan's questions that name this task. */
   questions: PlanQuestion[];
 }) {
-  const pr = task.result?.prUrl;
   return (
     <li
       className="space-y-1 rounded-md border border-border bg-card px-3 py-2.5 text-[0.8125rem]"
@@ -135,29 +179,20 @@ function TaskRow({
         <code className="text-xs text-muted-foreground">{task.localId}</code>
         <span className="text-xs text-muted-foreground">{task.repo}</span>
       </div>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
         {task.dependsOn.length > 0 ? (
           <span>
             after {task.dependsOn.join(", ")}
             {task.dependencyMode ? ` (${task.dependencyMode})` : ""}
           </span>
         ) : null}
-        {task.waitingReason ? <span data-testid="waiting-reason">{task.waitingReason}</span> : null}
+        <WaitingReason task={task} tasks={tasks} />
         {task.result?.runId !== undefined ? (
           <a className="text-primary" href={runHash(task.result.runId)}>
             Run #{task.result.runId}
           </a>
         ) : null}
-        {pr ? (
-          <a
-            className="inline-flex items-center gap-1 text-primary"
-            href={pr}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Pull request <ExternalLink className="size-3" aria-hidden="true" />
-          </a>
-        ) : null}
+        <TaskPr task={task} />
         {task.result?.error ? <span className="text-danger">{task.result.error}</span> : null}
       </div>
       {task.conformance ? <ConformanceBlock conformance={task.conformance} /> : null}
@@ -165,6 +200,7 @@ function TaskRow({
         <InterfaceBlock key={review.with} review={review} />
       ))}
       <TaskResolution questions={questions} decisions={task.decisions ?? []} />
+      {task.brief ? <TaskBrief title={task.title} brief={task.brief} /> : null}
     </li>
   );
 }
@@ -172,6 +208,9 @@ function TaskRow({
 /** The plan page body: goal, contract, tasks, and the event timeline. */
 export function PlanDetail({
   plan,
+  onEnqueue,
+  enqueuing,
+  enqueueError,
   onCancel,
   onTogglePause,
   onAnswer,
@@ -182,6 +221,10 @@ export function PlanDetail({
   cancelHint,
 }: {
   plan: PlanView;
+  /** Enqueue the plan; offered on a draft. */
+  onEnqueue?: () => void;
+  enqueuing?: boolean;
+  enqueueError?: string | null;
   onCancel?: () => void;
   /** Pause the supervisor, or resume it when the plan is paused. */
   onTogglePause?: () => void;
@@ -193,7 +236,9 @@ export function PlanDetail({
   cancelDisabled?: boolean;
   cancelHint?: string;
 }) {
-  const open = plan.status === "draft" || plan.status === "active";
+  const draft = plan.status === "draft";
+  const waits = mergeWaits(plan.tasks);
+  const openPrs = plan.status === "completed" ? 0 : openPrCount(plan.tasks);
   return (
     <div className="space-y-5">
       <header className="flex flex-wrap items-center gap-3">
@@ -201,11 +246,12 @@ export function PlanDetail({
         <PlanStatusPill status={plan.status} />
         <span className="text-sm tabular-nums text-muted-foreground">
           {progressLabel(plan.progress)}
+          {openPrs > 0 ? `, ${openPrs} ${openPrs === 1 ? "PR" : "PRs"} open` : ""}
         </span>
         {plan.paused ? <StatusPill tone="warning">paused</StatusPill> : null}
         <div className="ml-auto flex items-center gap-2">
           <AskAboutPlan planId={plan.id} title={plan.title} />
-          {open && onCancel ? (
+          {plan.status === "active" && onCancel ? (
             <Button
               type="button"
               size="sm"
@@ -219,9 +265,23 @@ export function PlanDetail({
           ) : null}
         </div>
       </header>
+      {draft ? (
+        <DraftActions
+          taskCount={plan.tasks.length}
+          warnings={plan.warnings}
+          onEnqueue={onEnqueue}
+          onCancel={onCancel}
+          enqueuing={enqueuing}
+          disabled={cancelDisabled}
+          hint={cancelHint}
+          error={enqueueError}
+        />
+      ) : null}
+      <MergeWaits waits={waits} />
       {plan.status === "active" ? (
         <SupervisorPanel
           plan={plan}
+          waits={waits}
           onTogglePause={onTogglePause}
           onInstruct={onInstruct}
           disabled={cancelDisabled}
@@ -258,7 +318,7 @@ export function PlanDetail({
           {plan.contract}
         </MarkdownText>
       </details>
-      {plan.warnings.length > 0 ? (
+      {!draft && plan.warnings.length > 0 ? (
         <ul aria-label="Warnings" className="space-y-1 text-xs text-warning">
           {plan.warnings.map((warning) => (
             <li key={warning}>
@@ -274,6 +334,7 @@ export function PlanDetail({
             <TaskRow
               key={task.localId}
               task={task}
+              tasks={plan.tasks}
               depth={depth}
               questions={plan.questions.filter((question) => question.localId === task.localId)}
             />
@@ -306,16 +367,38 @@ export function PlanDetail({
   );
 }
 
+/** The enqueue request of this page; a successful one stays `pending`. */
+type EnqueueState = { kind: "idle" } | { kind: "pending" } | { kind: "failed"; error: string };
+
 function LivePlan({ planId }: { planId: string }) {
   const { data, error, loading, refresh } = usePoll<PlanView>(planUrl(planId), POLL_MS);
   const gate = useAccessGate("act");
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enqueue, setEnqueue] = useState<EnqueueState>({ kind: "idle" });
+  const enqueueSent = useRef(false);
   if (error && !data) return <EmptyState title="Could not load the plan" body={error} />;
   if (loading && !data) return <p className="text-sm text-muted-foreground">Loading plan…</p>;
   if (!data) return null;
+  const submitEnqueue = async () => {
+    // Two presses can arrive before the disabled button renders.
+    if (enqueueSent.current) return;
+    enqueueSent.current = true;
+    setNotice(null);
+    setEnqueue({ kind: "pending" });
+    const result = await enqueuePlan(planId);
+    if (result.ok) {
+      // Stays pending: the draft is shown until the refresh lands.
+      setNotice(result.message);
+    } else {
+      setEnqueue({ kind: "failed", error: result.error });
+      enqueueSent.current = false;
+    }
+    refresh();
+  };
   const cancel = async () => {
     setBusy(true);
+    setEnqueue({ kind: "idle" });
     const result = await cancelPlan(planId);
     setNotice(result.ok ? result.message : `Could not cancel: ${result.error}`);
     setBusy(false);
@@ -352,6 +435,9 @@ function LivePlan({ planId }: { planId: string }) {
   return (
     <PlanDetail
       plan={data}
+      onEnqueue={() => void submitEnqueue()}
+      enqueuing={enqueue.kind === "pending"}
+      enqueueError={enqueue.kind === "failed" ? enqueue.error : null}
       onCancel={() => void cancel()}
       onTogglePause={() => void togglePause()}
       onAnswer={answer}
@@ -373,5 +459,5 @@ export function PlanDetailView({ planId }: { planId: string }) {
       />
     );
   }
-  return <LivePlan planId={planId} />;
+  return <LivePlan key={planId} planId={planId} />;
 }

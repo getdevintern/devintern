@@ -68,6 +68,8 @@ interface Scenario {
   incomplete?: { incomplete: boolean; reasons: string[] };
   openQuestions?: { awaitingInput: boolean; questions: string[] };
   /** Overrides applied when the second, third, ... agent session spawns. */
+  /** The branch has the same tree as its merge base and is not on origin yet. */
+  emptyBranch?: boolean;
   laterSpawns?: Scenario[];
 }
 
@@ -223,7 +225,14 @@ mock.module("../src/lib/utils", () => ({
           output: headReads === 1 || !headMovedDuringRun ? HEAD_BEFORE : HEAD_AFTER,
         };
       }
+      if (args[1]?.endsWith("^{tree}")) {
+        return {
+          success: true,
+          output: scenario.emptyBranch ? "tree-a\ntree-a" : "tree-a\ntree-b",
+        };
+      }
       if (args[0] === "ls-remote") {
+        if (scenario.emptyBranch) return { success: true, output: "" };
         if (lsRemoteFails) {
           return { success: false, output: "", error: "connection timed out" };
         }
@@ -1907,6 +1916,107 @@ describe("runAgentHarness git delivery", () => {
     expect(tracker.transitionStatus).toHaveBeenCalledWith("TASK-1", "In Review");
     expect(labels).toEqual(["implementation", "verify-fix-1"]);
     expect(agentPromptLabels).toEqual(["verify #1", "verify #2"]);
+  });
+
+  describe("commits that cancel out", () => {
+    const NOOP = '<!-- devintern:outcome status=noop reason="The docs already match" -->';
+    const REJECTED: ReviewFeedback = {
+      summary: "Wrong claim",
+      approved: false,
+      items: [{ priority: "high", category: "bug", issue: "Not true", suggestion: "Drop it" }],
+    };
+    const PLUGIN = `revert-${randomUUID()}`;
+
+    /** A verify fix that reverts the implementation and reports `report`. */
+    function revertInFixRound(report: string): void {
+      scenario.stdout = "Added the row.";
+      scenario.laterSpawns = [{ stdout: report, emptyBranch: true }];
+      verifyVerdicts = [REJECTED];
+      runContext.activeTaskContext = {
+        taskKey: "TASK-1",
+        tracker: tracker as never,
+        projectKey: "PROJ",
+        movedToInProgress: false,
+      };
+    }
+
+    test("a noop fix round settles the run, tickets included, without another pass", async () => {
+      revertInFixRound(NOOP);
+
+      await runAgentHarness({ ...baseInput(), createPr: true, autoReview: true, verify: {} });
+
+      expect(deliveryEvents).toEqual(["commit", "verify", "commit"]);
+      expect(autoReviewCalls).toBe(0);
+      expect(runContext.activeTaskContext?.noopDeliveryReason).toBe("noop: The docs already match");
+      expect(postImplementationCommentMock).toHaveBeenCalledTimes(1);
+      expect(tracker.transitionStatus).not.toHaveBeenCalled();
+    });
+
+    test("without a marker the run fails instead of publishing", async () => {
+      revertInFixRound("Reverted it.");
+
+      await expect(runAgentHarness({ ...baseInput(), createPr: true, verify: {} })).rejects.toThrow(
+        "The branch has no net change against main",
+      );
+
+      expect(deliveryEvents).toEqual(["commit", "verify", "commit", "verify"]);
+      expect(postImplementationCommentMock).not.toHaveBeenCalled();
+      expect(tracker.transitionStatus).not.toHaveBeenCalled();
+    });
+
+    test("without a marker --allow-no-changes accepts it", async () => {
+      revertInFixRound("Reverted it.");
+
+      await runAgentHarness({ ...baseInput(), createPr: true, allowNoChanges: true, verify: {} });
+
+      expect(deliveryEvents).toEqual(["commit", "verify", "commit"]);
+      expect(runContext.activeTaskContext?.noopDeliveryReason).toBeUndefined();
+    });
+
+    test("status=done is accepted only where it is for a run without commits", async () => {
+      const done = "<!-- devintern:outcome status=done -->";
+      revertInFixRound(done);
+      await expect(runAgentHarness({ ...baseInput(), createPr: true, verify: {} })).rejects.toThrow(
+        "The branch has no net change against main",
+      );
+
+      process.env[RUN_ORIGIN_ENV] = "local";
+      scenario = { stdout: done, emptyBranch: true };
+      spawnCalls = 0;
+      deliveryEvents = [];
+      await runAgentHarness({ ...baseInput(), createPr: true, verify: {} });
+      expect(deliveryEvents).toEqual(["commit"]);
+    });
+
+    test("a branch emptied after the last commit step is caught before the push", async () => {
+      scenario.stdout = "Added the row.";
+      registerStep({
+        name: PLUGIN,
+        create: () => ({
+          name: PLUGIN,
+          run: async () => {
+            scenario.emptyBranch = true;
+          },
+        }),
+      });
+      pipelineConfig = {
+        steps: [{ use: "implement" }, { use: "commit" }, { use: PLUGIN }, { use: "finalize" }],
+      };
+
+      await expect(runAgentHarness({ ...baseInput(), createPr: true })).rejects.toThrow(
+        "The branch has no net change against main",
+      );
+      expect(deliveryEvents).toEqual(["commit"]);
+    });
+
+    test("a run without a pull request is not checked", async () => {
+      scenario.stdout = "done";
+      scenario.emptyBranch = true;
+
+      await runAgentHarness(baseInput());
+
+      expect(postImplementationCommentMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   test("runs configured plugin and multiple verifiers before publishing", async () => {

@@ -202,9 +202,9 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-sentry-regression.test.ts` (`bun run --filter @devintern/e2e test`; gap `e2e-services-sentry-regression-rerun`). Two fake issues are each handled once. While both list rows are `ongoing`, later polls make no issue-details read and start no run, even with a fresh `set_regression` entry in one issue's activity. A `regressed` row whose only `set_regression` predates the handled run costs one details read (cached while `lastSeen` holds) and starts nothing. A `set_regression` newer than the handled run starts exactly one `error_monitor` run with task key `...-regression-<unix seconds>`, and the agent's input contains `regressed on <ISO date>`. Later polls with the same regression start nothing; a second, newer entry with a changed `lastSeen` starts exactly one more (runs for the issue: 1, 2, 2, 3). The Sentry token, raw or URL-encoded, is absent from the daemon's output, its capture log files, and dashboard `/api/runs`.
-- Missing: Live Sentry project, so drift in the real `substatus` or `activity` payload shape is not detected. A failing or rate-limited issue-details read is not driven here.
-- Last reviewed: 2026-12-16
+- Evidence: `tests/local/worker-sentry-regression.test.ts` (`bun run --filter @devintern/e2e test`; gap `e2e-services-sentry-regression-rerun`). Two fake issues are each handled once. While both list rows are `ongoing`, later polls make no issue-details read and start no run, even with a fresh `set_regression` entry in one issue's activity. A `regressed` row whose only `set_regression` predates the handled run costs one details read (cached while `lastSeen` holds) and starts nothing. A `set_regression` newer than the handled run starts exactly one `error_monitor` run with task key `...-regression-<unix seconds>`, and the agent's input contains `regressed on <ISO date>`. Later polls with the same regression start nothing; a second, newer entry with a changed `lastSeen` starts exactly one more (runs for the issue: 1, 2, 2, 3). When the issue-details read for a regression answers 500 (gap `e2e-services-sentry-regression-read-failure`), later polls read again, no run starts, and `processed_events` gets no `@regressed:` row; the log says `could not check for a regression` and `It will be checked again on a later poll`. Once the read works, exactly one regression run starts, and later polls start nothing more. The Sentry token, raw or URL-encoded, is absent from the daemon's output, its capture log files, and dashboard `/api/runs`.
+- Missing: Live Sentry project, so drift in the real `substatus` or `activity` payload shape is not detected. A rate-limited (429), rejected (401/403), or timed-out issue-details read is not driven here.
+- Last reviewed: 2026-12-29
 
 ### Sentry: a regression is not re-run while the earlier fix PR is still open
 
@@ -234,17 +234,17 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: External dependency: Datadog Error Tracking
 - Status: `default`
-- Evidence: `tests/local/worker-datadog-monitor.test.ts` (`bun run --filter @devintern/e2e test`). The search reaches `api.datadoghq.eu` with the quoted service, the parenthesized `query`, a 7-day window, `persona: "ALL"`, and `states: ["OPEN"]`. The issue gets one run (`origin = error_monitor`, `tracker = datadog`) and one pull request titled with its short id; its details are read once. The task file has the framed error facts and stack frame, and neither the sample's raw `event` nor the token. A later `regressed_at` starts exactly one more run. The same file checks the `datadog-credentials` row of `worker doctor --json` for a working token, a 401, a 403, and an unreachable site.
+- Evidence: `tests/local/worker-datadog-monitor.test.ts` (`bun run --filter @devintern/e2e test`). The search reaches `api.datadoghq.eu` with the quoted service, the parenthesized `query`, a 7-day window, `persona: "ALL"`, and `states: ["OPEN"]`. The issue gets one run (`origin = error_monitor`, `tracker = datadog`) and one pull request titled with its short id; its details are read once. The task file has the framed error facts and stack frame, and neither the sample's raw `event` nor the token. A later `regressed_at` starts exactly one more run. The same file checks the `datadog-credentials` row of `worker doctor --json` for a working token, a token that only the shell has (an extra warning), a 401, a 403, and an unreachable site.
 - Missing: A live Datadog account, so the real response shapes, search syntax, permissions, and rate limit headers are only modeled from Datadog's documentation. Source health transitions run through the same acquirer as Sentry and are not repeated here.
-- Last reviewed: 2026-12-26
+- Last reviewed: 2026-12-29
 
-### `worker connect datadog` without a terminal
+### `worker connect datadog` with flags and at a terminal
 
 - Surface: `devintern worker` surface
 - Status: `default`
-- Evidence: `tests/local/worker-connect-datadog.test.ts` (`bun run --filter @devintern/e2e test`). A working token writes one monitor and a mode-`0600` token file, a second run is refused with `monitor_exists`, and `--yes` replaces only the token. A 401, a 403, and one failing service among several leave `workspace.toml` and `env/` unchanged. A service without open issues is added with a warning. No output holds the token.
-- Missing: The prompts are covered by unit tests only (`packages/code/tests/worker-connect-datadog.test.ts`).
-- Last reviewed: 2026-12-26
+- Evidence: `tests/local/worker-connect-datadog.test.ts` (`bun run --filter @devintern/e2e test`). A working token writes one monitor and a mode-`0600` token file, a second run is refused with `monitor_exists`, and `--yes` replaces only the token. A 401, a 403, and one failing service among several leave `workspace.toml` and `env/` unchanged. A service without open issues is added with a warning. On a pseudo-terminal, comma-separated services get one monitor each, a token that only the shell exports is saved for a monitor without one, and a monitor with an inline token is left alone. No output holds the token.
+- Missing: Rejected prompt answers and the hidden token prompt are covered by unit tests only (`packages/code/tests/worker-connect-datadog.test.ts`).
+- Last reviewed: 2026-12-29
 
 ### Sentry auto-fix from a deep workspace path gets a short task worktree name (gap `e2e-services-sentry-long-worktree-name`)
 
@@ -374,6 +374,47 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: An automation whose run escalates instead of failing, a failure of class `internal` (which raises `internal_error` too), and a failure after a trial run. Runs are made due through the stored schedule cursor and a restart, not by a real cron boundary or **Run now**. A loopback receiver cannot detect provider drift.
 - Last reviewed: 2026-12-28
 
+### Datadog: a worker killed while it reads issue details does not lose the issue (gap `e2e-services-error-monitor-crash-during-details`)
+
+- Surface: External dependency: Datadog Error Tracking
+- Status: `default`
+- Evidence: `tests/local/worker-error-monitor-details.test.ts` (`bun run --filter @devintern/e2e test`). The fake holds the details response open, and the worker is killed with SIGKILL once the fake has received that read. No run is recorded and `processed_events` has no row for the issue, so the test fails if the claim is written before the read. A second worker on the same workspace reads the details once more and gives the issue exactly one `error_monitor` run and one pull request; two more polls start nothing.
+- Missing: A live Datadog account: the fake is modeled from Datadog's documentation and cannot detect drift. A crash between the claim and the run record, and the same crash during a Datadog regression, are not driven here.
+- Last reviewed: 2026-12-29
+
+### Datadog: a rate-limited details read waits out `Retry-After`, then the issue is fixed once (gap `e2e-services-datadog-details-rate-limited`)
+
+- Surface: External dependency: Datadog Error Tracking
+- Status: `default`
+- Evidence: `tests/local/worker-error-monitor-details.test.ts` (`bun run --filter @devintern/e2e test`). The issue search works while the details read answers 429 with `Retry-After: 8`. No run starts, the issue is not claimed, and `source_status` has `rate-limited` with the matching `retry_after_at`. The worker sends Datadog no request of any kind before that time. Afterwards the source is `ok` and the issue gets exactly one run and one pull request, and its task file has the stack frame.
+- Missing: A live Datadog account: the 429 and its headers are modeled from Datadog's documentation and cannot detect drift. `X-RateLimit-Reset` without `Retry-After`, and a details read that fails another way (the issue then runs without its stack trace), are not driven here.
+- Last reviewed: 2026-12-29
+
+### `LICENSE_KEY` check when a license server accepts a request and never answers (gap `e2e-services-license-key-server-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-license-key.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built CLI, real 15 s limit. Polar sends headers and part of the body, then stalls: devintern.com grants the key, the task runs, and each service was asked once, in that order. Polar and devintern.com both never answer: a cached entitlement 71 hours old runs the task, stderr names both timeouts and the cached date, and the cache file is unchanged.
+- Missing: devintern.com stalling halfway through its body; both stalling with no cache or an expired one (the denial); the signed-in Worker Pilot activation (`POST /api/license/trial`) stalling; the live services and a real stalling proxy or firewall.
+- Last reviewed: 2026-12-30
+
+### Signed-in worker when the entitlement check never answers (gap `e2e-services-signed-in-entitlement-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built worker. `GET /api/license/check` never answers: the daemon and the task subprocess each try three times, then run the queued task on a cached paid entitlement 71 hours old, which stays unchanged. `helpers/request-timeout-preload.cjs` shortens each 15 s limit to 2 s.
+- Missing: the real 15 s per attempt (unit-tested only); a stall halfway through the body; a stall with no cache or an expired one; the hourly access check of a running worker stalling; live devintern.com.
+- Last reviewed: 2026-12-30
+
+### Session refresh when the sign-in server never answers (gap `e2e-services-session-refresh-stalls`)
+
+- Surface: External dependency: relay, auth, licensing, and observability services
+- Status: `partial`
+- Evidence: `tests/local/services-signed-in-entitlement.test.ts` (`bun run --filter @devintern/e2e test`). Offline only, built CLI, real 15 s limit. An automated task run with an expired access token and a stalling refresh route exits 77, reports that the sign-in server could not be reached, does not ask to sign in, and keeps the stored session file unchanged. With the server answering again, the same refresh token buys a new session and the task runs.
+- Missing: `worker start` during the stall (it is meant to stay up and check again every 5 minutes, so it does not exit); a stalling `GET /auth/v1/user` with an unexpired token; live Supabase.
+- Observed (unconfirmed intent): `devintern whoami` during the same stall prints "Not signed in. Run `devintern login`." although the session is kept (seen in a manual probe; not asserted). `runWhoamiCommand` uses `getAuthenticatedUser`, which returns `null` both for signed out and for an unreachable sign-in server.
+- Last reviewed: 2026-12-30
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -484,10 +525,10 @@ Priority numbers are the global ranking from the
 
 ### `tests/local/worker-sentry-regression.test.ts`
 
-- Proves: a handled Sentry issue is re-run once per regression, not while its earlier fix PR is open, and a Sentry fix PR's title and commit carry `<SHORT-ID>: <title>` without a closing keyword.
-- How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, and `issueDetailsRequestCount`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
+- Proves: a handled Sentry issue is re-run once per regression, not while its earlier fix PR is open and not lost when its details cannot be read, and a Sentry fix PR's title and commit carry `<SHORT-ID>: <title>` without a closing keyword.
+- How: `providers/fake-sentry.ts` (now with `updateIssue` for `substatus`/`lastSeen`, `addRegression` for the issue-details `activity` feed, `issueDetailsRequestCount`, and `setIssueDetailsFailure`) behind the monitor's `base_url`. The PR scenarios add `helpers/github-offline-worker.ts`, so only the GitHub API needs a fetch preload, and flip `FakeGitHubWorkerPulls.pullState` to close or merge the PR. A regression run's task key has one-second resolution, so consecutive regressions are dated in different seconds.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test tests/local/worker-sentry-regression.test.ts` from `packages/e2e`.
-- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 55 s for all four tests.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 60 s for all five tests.
 
 ### `tests/local/worker-connect-datadog.test.ts`
 
@@ -572,3 +613,17 @@ Priority numbers are the global ranking from the
 - How: `helpers/clocked-notify-worker.ts` with its clock left at real time, for the offline GitHub, both channels, and the refusing recording proxy. Each test starts after a finished run and a delivery tick. The hand-back uses `E2E_INCOMPLETE_PROMPT_MARKER`, dropped at a restart so the re-queued task succeeds; the publish failure uses the fake's `createResponse`; the automation is made due at each restart and failed with `E2E_FAIL_ONCE_FILE`. "Nothing more was sent" is checked after two further whole delivery ticks. Every test ends with no unexpected GitHub request, no egress, and no credential outside the workspace `.env`.
 - Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 ./tests/local/worker-notification-failure-kinds.test.ts` from `packages/e2e`.
 - Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 2 minutes for its three tests.
+
+### `tests/local/worker-error-monitor-details.test.ts`
+
+- Proves: the two Datadog details rows above: a killed worker and a throttled details read both leave the issue unclaimed, and it is then fixed exactly once.
+- How: `helpers/datadog-monitor-worker.ts` (shared with `worker-datadog-monitor.test.ts`) puts one Datadog monitor on `helpers/github-offline-worker.ts`. `providers/fake-datadog.ts` can hold only the details route (`holdDetails`/`releaseDetails`) or fail it (`detailsFailure`), and `requestTimes` records the arrival of every request, which proves the quiet retry window. Claims and source status are read from the workspace database read-only. The fakes are modeled from the providers' documentation and cannot detect drift; live behavior is unproven.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 tests/local/worker-error-monitor-details.test.ts` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the file skips. `git` on `PATH`. No network or account. About 20 s for both tests.
+
+### Stalled license and sign-in servers
+
+- Proves: the three "never answers" rows above. The tests are in `tests/local/services-license-key.test.ts` and `tests/local/services-signed-in-entitlement.test.ts`.
+- How: a `stall` answer in `providers/fake-license.ts` and `stallRefresh` in `providers/fake-supabase-auth.ts` log the request on arrival, turn off Bun's idle timeout for it, and hold it until the fake closes. `helpers/request-timeout-preload.cjs` is used by the signed-in entitlement case only.
+- Run: `bun run --filter @devintern/e2e test`, or `bun test --timeout 30000 tests/local/<file>` from `packages/e2e`.
+- Prerequisites: the built CLI (`bun run --filter @getdevintern/code build`); otherwise the files skip. `git` on `PATH`. No network or account. The four stall tests add about 2 minutes.

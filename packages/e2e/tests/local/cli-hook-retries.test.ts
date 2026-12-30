@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import {
   revParse,
   showFile,
 } from "../../helpers/gitlab-webhook-scenario";
-import { checkedCommand, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
+import { checkedCommand, command, AGENT_TEST_TIMEOUT_MS } from "../../helpers/process";
 
 /** Dedicated fixture credential; it must never surface in hook logs. */
 const FIXTURE_TOKEN = "e2e-hook-retries-fixture-token";
@@ -19,7 +20,7 @@ const FIXTURE_TOKEN = "e2e-hook-retries-fixture-token";
 /** The hook's recognizable rejection line, printed to stderr. */
 const HOOK_REJECTION = "E2E pre-commit hook rejected src/greeting.ts";
 
-type HookFix = "fix" | "fix-commit" | "noop" | "edit" | "push";
+type HookFix = "fix" | "fix-commit" | "noop" | "edit" | "push" | "rewind";
 
 /** Marker token for one run; the fake agent plants it in its implementation edit. */
 function newHookMarker(): string {
@@ -286,6 +287,7 @@ const HOOK_FIX_HEADING = "# Git Hook Error - Fix Required";
  *
  * @param s - Unopened scenario; the caller disposes it
  * @param options.rejectWhen - Shell condition, given the marker and the verdict log, under which the hook rejects
+ * @param options.hookFixExit - Exit code of every repair turn (default 0)
  */
 async function runWithPrePushHook(
   s: GitHubStandaloneScenario,
@@ -293,6 +295,7 @@ async function runWithPrePushHook(
     rejectWhen: (marker: string, log: string) => string;
     hookFix: HookFix;
     hookRetries: number;
+    hookFixExit?: number;
   },
 ) {
   await s.open(undefined, { servePull: false });
@@ -321,6 +324,7 @@ async function runWithPrePushHook(
     E2E_AGENT_PROMPT_FILE: promptFile,
     E2E_HOOK_MARKER: marker,
     E2E_HOOK_FIX: options.hookFix,
+    E2E_HOOK_FIX_EXIT: String(options.hookFixExit ?? 0),
   });
   expect(s.github.unexpectedRequests).toEqual([]);
   expect(s.leaksToken(result)).toBe(false);
@@ -441,6 +445,109 @@ for (const { name, hookRetries, hookFix, rejectWhen, turns, message } of [
         const heads = ["git", "ls-remote", s.remote, "refs/heads/feature/*"];
         expect(await checkedCommand(heads, s.root, s.env)).toBe("");
         expect(run.pullsCreated).toBe(0);
+      } finally {
+        s.dispose();
+      }
+    },
+    AGENT_TEST_TIMEOUT_MS,
+  );
+}
+
+/** The hook the failed-turn tests use: it rejects while HEAD carries the marker. */
+const rejectMarkerInHead = (marker: string) =>
+  `git show HEAD:src/greeting.ts | grep -q '${marker}'`;
+
+/** What the CLI prints when it checks a failed turn's commit instead of discarding the turn. */
+const COMMITTED_BEFORE_FAILURE = "committed its work before it failed";
+
+/** Status and pull request of every run the CLI recorded. */
+function recordedRuns(s: GitHubStandaloneScenario) {
+  const db = new Database(s.env.WEBHOOK_QUEUE_DB, { readonly: true });
+  try {
+    return db.query("SELECT status, pr_url FROM runs ORDER BY id").all();
+  } finally {
+    db.close();
+  }
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "a pre-push repair turn that commits its fix and then fails is delivered without another turn",
+  async () => {
+    const s = new GitHubStandaloneScenario();
+    try {
+      const run = await runWithPrePushHook(s, {
+        rejectWhen: rejectMarkerInHead,
+        hookFix: "fix-commit",
+        hookFixExit: 1,
+        hookRetries: 1,
+      });
+
+      expect(run.result.exitCode, run.text).toBe(0);
+      expect(run.modes).toEqual(["implement", "hook-fix"]);
+      expect(run.text).toContain("exited with code 1 while fixing git hook errors");
+      expect(run.text).toContain(COMMITTED_BEFORE_FAILURE);
+      expect(run.verdicts[0]).toBe("reject");
+      expect(run.verdicts.length).toBeGreaterThan(1);
+      expect(run.verdicts.slice(1)).not.toContain("reject");
+
+      expect(showFile(s.gitBin, s.remote, run.branch, "src/greeting.ts")).toBe(
+        'export const greeting = "Hello, world!";\n',
+      );
+      expect(run.pullsCreated).toBe(1);
+      expect(recordedRuns(s)).toEqual([{ status: "succeeded", pr_url: s.github.prUrl }]);
+    } finally {
+      s.dispose();
+    }
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+for (const { name, hookFix, rewound, status } of [
+  {
+    // The hook would now pass, but only because the implementation is gone.
+    name: "resets the branch to before the implementation",
+    hookFix: "rewind",
+    rewound: true,
+    status: "",
+  },
+  {
+    name: "leaves its fix uncommitted",
+    hookFix: "fix",
+    rewound: false,
+    status: "M src/greeting.ts",
+  },
+] as const) {
+  test.skipIf(!existsSync(cliPath))(
+    `a pre-push repair turn that ${name} and then fails delivers nothing`,
+    async () => {
+      const s = new GitHubStandaloneScenario();
+      try {
+        const run = await runWithPrePushHook(s, {
+          rejectWhen: rejectMarkerInHead,
+          hookFix,
+          hookFixExit: 1,
+          hookRetries: 1,
+        });
+
+        // The turn did what this case is about, and failed.
+        expect(run.modes).toEqual(["implement", "hook-fix"]);
+        expect(run.text).toContain("exited with code 1 while fixing git hook errors");
+        const git = (...args: string[]) => checkedCommand(["git", ...args], s.seed, s.env);
+        expect(await git("status", "--porcelain")).toBe(status);
+        const base = revParse(s.gitBin, s.remote, BASE_BRANCH);
+        const localTip = revParse(s.gitBin, join(s.seed, ".git"), run.branch);
+        expect(localTip === base).toBe(rewound);
+        const hook = await command([join(s.root, "hooks", "pre-push")], s.seed, s.env);
+        expect(hook.exitCode === 0).toBe(rewound);
+
+        // It was not accepted: the hook never ran again and nothing left the checkout.
+        expect(run.result.exitCode, run.text).not.toBe(0);
+        expect(run.text).not.toContain(COMMITTED_BEFORE_FAILURE);
+        expect(run.text).toContain("Max retries (1) exceeded for pre-push hook fixes");
+        expect(run.verdicts).toEqual(["reject"]);
+        expect(await git("ls-remote", s.remote, "refs/heads/feature/*")).toBe("");
+        expect(run.pullsCreated).toBe(0);
+        expect(recordedRuns(s)).toEqual([{ status: "failed", pr_url: null }]);
       } finally {
         s.dispose();
       }

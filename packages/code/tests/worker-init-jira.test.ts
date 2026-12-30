@@ -256,6 +256,43 @@ describe("worker init wizard with Jira", () => {
     expect(logs.join("\n")).toContain("Jira is not connected yet.");
   });
 
+  test("skipping the sign-in saves the setup with the site and asks once", async () => {
+    let waits = 0;
+    const signedOut: Partial<WorkerInitDeps> = {
+      getUser: async () => null,
+      signIn: async () => {
+        waits++;
+        return null;
+      },
+      githubSignIn: {},
+      checkAutomationLicense: async () => "not signed in",
+      dryRunQuery: async () => {
+        throw new Error("the query must not run");
+      },
+    };
+    const menus = () => logs.filter((line) => line.includes("connect to Jira?"));
+    const result = await runWorkerInit(wizard(CLOUD_URL, [], signedOut));
+
+    expect(result.ok).toBe(true);
+    expect(menus()).toHaveLength(1);
+    expect(waits).toBe(1);
+    expect(oauthConnects()).toEqual([]);
+    expect(logs.join("\n")).toContain("Jira is not connected yet; connect it after setup.");
+    expect(readFileSync(workspaceConfigPath(workspaceDir), "utf8")).toContain("task_query = ");
+    expect(workspaceEnv()).toContain(`JIRA_BASE_URL=${CLOUD_URL}`);
+    expect(workspaceEnv()).toContain("JIRA_DEFAULT_PROJECT_KEY=PROJ");
+
+    // The next run offers the connection again, with the saved site on Enter.
+    logs.length = 0;
+    questions = [];
+    expect((await runWorkerInit(wizard("", [], signedOut))).ok).toBe(true);
+    expect(menus()).toHaveLength(1);
+    expect(questions.filter((q) => q.startsWith("JIRA instance URL"))).toEqual([
+      `JIRA instance URL (without trailing slash) [${CLOUD_URL}]: `,
+    ]);
+    expect(workspaceEnv().match(/^JIRA_BASE_URL=/gm)).toHaveLength(1);
+  });
+
   test("a stored connection is used without a question, and a revoked one is authorized again", async () => {
     mkdirSync(workspaceDir, { recursive: true });
     writeFileSync(path.join(workspaceDir, ".env"), "TASK_TRACKER=jira\n");

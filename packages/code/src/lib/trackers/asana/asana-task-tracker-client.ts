@@ -13,9 +13,15 @@ import {
   AsanaClient,
   attachmentHttpError,
   fetchWithPinnedAuth,
+  fetchWithSignal,
   parseAsanaTaskFilters,
 } from "@devintern/task-trackers";
-import type { AsanaAttachment, AsanaTaskDetail, PullRequestLink } from "@devintern/task-trackers";
+import type {
+  AsanaAttachment,
+  AsanaTaskDetail,
+  AttachmentBudget,
+  PullRequestLink,
+} from "@devintern/task-trackers";
 import type {
   Comment,
   DetailedRelatedIssue,
@@ -250,16 +256,21 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
   }
 
   /** @returns Map of stable attachment link to local file path. */
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
     const attachments = await this.fetchFileAttachments(taskKey);
     return saveAttachments(
       attachments.map((attachment) => ({
         id: attachment.gid,
         link: attachmentLink(attachment),
         names: [attachment.name, attachment.gid],
-        read: () => this.readAttachment(attachment),
+        read: (limits) => this.readAttachment(attachment, limits),
       })),
       outputDir,
+      budget,
     );
   }
 
@@ -269,17 +280,23 @@ export class AsanaTaskTrackerClient implements TaskTrackerClient {
     return attachments.filter((attachment) => attachment.resource_subtype !== "external");
   }
 
-  private async readAttachment({ download_url }: AsanaAttachment): Promise<ArrayBuffer> {
+  private async readAttachment(
+    { download_url }: AsanaAttachment,
+    budget: AttachmentBudget,
+  ): Promise<ArrayBuffer> {
     if (!download_url) throw new Error("Asana provides no download for this file");
     // `download_url` is usually a pre-signed or external URL, which must not
     // see the token.
-    const response = await fetchWithPinnedAuth(
-      download_url,
-      { Authorization: `Bearer ${this.apiToken}` },
-      (url) => url.origin === "https://app.asana.com",
-    );
-    if (!response.ok) throw attachmentHttpError(response);
-    return response.arrayBuffer();
+    return budget.download(async (signal) => {
+      const response = await fetchWithPinnedAuth(
+        download_url,
+        { Authorization: `Bearer ${this.apiToken}` },
+        (url) => url.origin === "https://app.asana.com",
+        fetchWithSignal(signal),
+      );
+      if (!response.ok) throw attachmentHttpError(response);
+      return response;
+    });
   }
 
   async downloadAttachmentsFromContent(

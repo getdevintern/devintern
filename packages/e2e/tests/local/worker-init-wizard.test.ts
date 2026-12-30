@@ -211,6 +211,19 @@ function tailAfter(output: string, prompt: RegExp): string {
   return match ? output.slice(match.index! + match[0].length) : output;
 }
 
+/** Non-empty lines the wizard prints after the sign-in was skipped. */
+function closingLines(output: string): string[] {
+  const start = output.lastIndexOf("Sign-in skipped");
+  expect(start).toBeGreaterThan(-1);
+  return output
+    .slice(start)
+    .split("\n")
+    .filter((line) => line.trim() !== "");
+}
+
+/** Advice for `--no-relay`; out of place when the person only skipped the sign-in. */
+const NO_RELAY_ADVICE = /customer-owned GitHub App|air-gapped|advanced no-relay mode/i;
+
 /**
  * Aborted prompts end with one clean closing line. Before the workspace is
  * written it is a `❌` line naming how the input stopped. Once it is written
@@ -405,28 +418,26 @@ ptyTest(
         );
         expect(signInStep).not.toMatch(/\[Y\/n\]/i);
         expect(signInStep).toContain("Open this address in a browser to sign in with GitHub:");
-        expect(signInStep).toContain("Sign-in skipped. Sign in later with `devintern worker login");
+        expect(signInStep).toContain("⏭️  Sign-in skipped.");
         // Skipping it is not followed by a second sign-in.
         expect(signInStep.match(/Waiting for authentication callback/g)).toHaveLength(1);
-        expect(run.output).toContain("Relay needs sign-in; skipped.");
+        expect(run.output).not.toContain("Relay needs sign-in");
         expect(run.output).toContain(
           "📋 Readiness (the same checks as `devintern worker doctor`):",
         );
-        // No session yet is a step, not a broken setup.
-        expect(run.output).toContain(
-          "👉 Automation entitlement — Not started: sign in to begin your 14-day free Worker Pilot, no card required",
-        );
-        expect(run.output).not.toMatch(/❌ Automation entitlement/);
+        // No session yet is a step, not a broken setup: its row is folded with the passed ones.
+        expect(run.output).toMatch(/\d+ of \d+ checks passed\. Details: `devintern worker doctor/);
+        expect(run.output).not.toContain("Automation entitlement");
         expect(run.output).toContain(
           "👉 Worker setup saved. One step left: sign in to begin your 14-day free Worker Pilot, no card required.",
         );
         expect(run.output).not.toContain("not ready yet");
-        expect(run.output).toMatch(
-          /1\. Automation entitlement: Sign in to start your free 14-day Worker Pilot: `devintern worker login( --workspace \S+)?` \(no card required\)\./,
+        const closing = closingLines(run.output);
+        expect(closing.length, closing.join("\n")).toBeLessThanOrEqual(12);
+        expect(closing.join("\n")).toMatch(
+          /1\. Sign in: `devintern worker login( --workspace \S+)? github`\n\s+2\. Start the worker: `devintern worker( --workspace \S+)?`/,
         );
         // Text output is for a person: the interactive sign-in, without agent flags.
-        const readiness = run.output.slice(run.output.indexOf("📋 Readiness"));
-        expect(readiness).not.toContain("worker login github");
         expect(run.output).not.toContain("--no-wait");
         expect(run.output).not.toContain("🎉 Worker setup complete");
         // Setup is saved and only signing in is left: exit 2, like non-interactive init.
@@ -816,17 +827,82 @@ ptyTest(
       ];
       const run = await runWizard(fixture, proxy, answers, { licensing: false });
       expect(run.answered).toHaveLength(answers.length);
-      expect(run.output).toContain(
-        "Agent harness — still not signed in (see the host check at the start)",
-      );
+      expect(run.output).not.toContain("Agent harness —");
       expect(run.output).toContain("Left for you before the worker can start:");
-      expect(run.output).toMatch(/1\. Agent harness: Sign in as the user the worker runs as/);
+      expect(run.output).toMatch(/1\. Sign in to Claude Code as the user the worker runs as/);
       expect(run.output).not.toContain("🎉 Worker setup complete");
       expect(run.exitCode, run.output).toBe(2);
     });
   },
   180_000,
 );
+
+for (const scenario of ["default", "busy dashboard port", "--no-relay"] as const) {
+  ptyTest(
+    `worker init wizard: GitHub Issues with a token ends with a short list after the skipped sign-in (${scenario})`,
+    async () => {
+      await withWizardFixture(
+        async (fixture, proxy) => {
+          const github = new FakeGitHubIssues(["devintern"]);
+          const blocker =
+            scenario === "busy dashboard port"
+              ? Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("busy") })
+              : null;
+          try {
+            github.publish(github.createIssue("Ready one", "Body.", ["devintern"]));
+            await useHostedOrigin(fixture, `https://github.com/${github.slug}.git`);
+            const run = await runWizard(
+              fixture,
+              proxy,
+              [
+                [TRACKER_PROMPT, "\r"],
+                USE_ENV_TOKEN,
+                [/Ready-tasks query[^\n]*: $/, "\r"],
+                [SIGN_IN_WAIT, "\r"],
+              ],
+              {
+                env: {
+                  ...githubTokenEnvironment(github),
+                  ...(blocker ? { DASHBOARD_PORT: String(blocker.port) } : {}),
+                },
+                args: scenario === "--no-relay" ? ["--no-relay"] : [],
+              },
+            );
+            expect(run.exitCode, run.output).toBe(2);
+            const skipCommand = run.output.match(
+              /Press Enter to skip and sign in later with `([^`]+)`/,
+            )?.[1];
+            expect(skipCommand, run.output).toBeDefined();
+            expect(skipCommand?.endsWith(" --no-relay")).toBe(scenario === "--no-relay");
+            const lines = closingLines(run.output);
+            const closing = lines.join("\n");
+            expect(closing).toContain("👉 Worker setup saved. One step left: sign in to begin");
+            expect(closing.match(/devintern worker login/g)).toHaveLength(1);
+            expect(closing).toMatch(/1\. Sign in: `[^`]+`\n\s+2\. Start the worker: `[^`]+`/);
+            expect(closing).not.toMatch(/^\s+3\. /m);
+            if (scenario === "--no-relay") {
+              expect(closing).toMatch(NO_RELAY_ADVICE);
+              return;
+            }
+            expect(closing).not.toMatch(NO_RELAY_ADVICE);
+            if (blocker) {
+              expect(closing).toMatch(new RegExp(`Dashboard port — .*${blocker.port}`));
+              expect(closing).toContain("💡 Stop the process holding the port");
+            } else {
+              expect(closing).not.toContain("💡");
+              expect(lines.length, closing).toBeLessThanOrEqual(12);
+            }
+          } finally {
+            blocker?.stop(true);
+            github.stop();
+          }
+        },
+        { allowSignInHost: true },
+      );
+    },
+    180_000,
+  );
+}
 
 ptyTest(
   "devintern init continues a GitHub Issues setup stopped at the sign-in wait, then says no worker is running",

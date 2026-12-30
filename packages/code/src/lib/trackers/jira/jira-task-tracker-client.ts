@@ -15,7 +15,12 @@ import {
   getRelatedWorkItems,
   parseJiraIssue,
 } from "@devintern/task-trackers";
-import type { JiraClientAuth, JiraIssue, PullRequestLink } from "@devintern/task-trackers";
+import type {
+  AttachmentBudget,
+  JiraClientAuth,
+  JiraIssue,
+  PullRequestLink,
+} from "@devintern/task-trackers";
 import { markdownToADFContent } from "@devintern/text-formatter";
 import { z } from "zod";
 import {
@@ -177,16 +182,26 @@ export class JiraTaskTrackerClient implements TaskTrackerClient {
   // Attachments
   // ------------------------------------------------------------------
 
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
-    return this.jiraClient.downloadIssueAttachments(taskKey, outputDir);
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
+    return this.jiraClient.downloadIssueAttachments(taskKey, outputDir, budget);
   }
 
   async downloadAttachmentsFromContent(
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget?: AttachmentBudget,
   ): Promise<Map<string, string>> {
-    return this.jiraClient.downloadAttachmentsFromContent(htmlContent, outputDir, existingMap);
+    return this.jiraClient.downloadAttachmentsFromContent(
+      htmlContent,
+      outputDir,
+      existingMap,
+      budget,
+    );
   }
 
   // ------------------------------------------------------------------

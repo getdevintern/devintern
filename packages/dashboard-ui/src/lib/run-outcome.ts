@@ -1,6 +1,6 @@
 /**
- * Labels and wording for a non-successful run's outcome class, failing
- * stage, cause, and work status (see `RunOutcomeClass` in `api.ts`).
+ * Wording for what a run came to: a non-successful run's outcome class, failing
+ * stage, cause, and work status, and what a succeeded run delivered (see `RunOutcomeClass` in `api.ts`).
  */
 
 import type { RunOutcomeClass, RunRecord } from "@/lib/api";
@@ -174,3 +174,38 @@ export function outcomeReasonText(
 
 /** Label leading the headline of a run that found nothing to change. */
 export const NOOP_LABEL = "Nothing to change";
+
+function counted(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * What a succeeded run delivered besides a PR ("Started 2 tasks, 1 suggestion"),
+ * or undefined when it delivered nothing. A trial publishes nothing, so it has none.
+ */
+function deliveredText(run: Pick<RunRecord, "status" | "trial" | "delivered">): string | undefined {
+  if (run.status !== "succeeded" || run.trial || !run.delivered) return undefined;
+  const { tasks = 0, tickets = 0, suggestions = 0 } = run.delivered;
+  const text = [
+    tasks > 0 && `started ${counted(tasks, "task")}`,
+    tickets > 0 && `filed ${counted(tickets, "ticket")}`,
+    suggestions > 0 && counted(suggestions, "suggestion"),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return text ? sentence(text) : undefined;
+}
+
+/**
+ * A run's result in one line for run lists. A succeeded run says what it
+ * delivered, else its outcome reason; "Partly done" always comes first. Any
+ * other run shows its outcome reason.
+ */
+export function runResultText(
+  run: Pick<RunRecord, "status" | "outcomeReason" | "trial" | "delivered">,
+): string | undefined {
+  const reason = outcomeReasonText(run);
+  const delivered = deliveredText(run);
+  if (!delivered) return reason;
+  return succeededOutcome(run)?.kind === "partial" ? `${reason} · ${delivered}` : delivered;
+}

@@ -10,6 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import path from "path";
 import { fetchWithRetry } from "@devintern/utils";
+import { AttachmentBudget } from "./attachment-download.ts";
 import { attachmentHttpError, warnAttachmentFailed } from "./attachment-failure.ts";
 import { uniqueAttachmentTarget } from "./attachment-target.ts";
 import type { JiraConnection } from "./jira-connection.ts";
@@ -94,6 +95,7 @@ function warnDownloadFailed(
  * Download a JIRA attachment to a local directory.
  *
  * @param downloaded - Attachments already saved in this run, whose files are kept
+ * @param budget - Limits shared by the downloads of a run
  * @returns Absolute path to the downloaded file
  * @throws When download or write fails
  */
@@ -102,6 +104,7 @@ export async function downloadAttachment(
   attachment: JiraAttachment,
   outputDir: string,
   downloaded: ReadonlyMap<string, string> = new Map(),
+  budget: AttachmentBudget = new AttachmentBudget(),
 ): Promise<string> {
   if (connection.verbose) {
     console.log(`📎 Downloading attachment: ${attachment.filename}...`);
@@ -116,13 +119,11 @@ export async function downloadAttachment(
     downloaded,
   );
 
-  const response = await connection.fetchFromSite(attachment.content);
-
-  if (!response.ok) {
-    throw attachmentHttpError(response);
-  }
-
-  const buffer = await response.arrayBuffer();
+  const buffer = await budget.download(async (signal) => {
+    const response = await connection.fetchFromSite(attachment.content, signal);
+    if (!response.ok) throw attachmentHttpError(response);
+    return response;
+  });
   writeFileSync(localPath, Buffer.from(buffer));
 
   if (connection.verbose) {
@@ -135,6 +136,7 @@ export async function downloadAttachment(
  * Download an issue's attachments, skipping any that fail with a warning.
  *
  * @param attachments - The issue's attachment metadata
+ * @param budget - Limits shared by the downloads of a run
  * @returns Map of JIRA content URL to local file path
  */
 export async function downloadAttachmentList(
@@ -142,6 +144,7 @@ export async function downloadAttachmentList(
   issueKey: string,
   attachments: JiraAttachment[],
   outputDir: string,
+  budget: AttachmentBudget = new AttachmentBudget(),
 ): Promise<Map<string, string>> {
   const attachmentMap = new Map<string, string>();
 
@@ -158,9 +161,16 @@ export async function downloadAttachmentList(
 
   for (const attachment of attachments) {
     try {
-      const localPath = await downloadAttachment(connection, attachment, outputDir, attachmentMap);
+      const localPath = await downloadAttachment(
+        connection,
+        attachment,
+        outputDir,
+        attachmentMap,
+        budget,
+      );
       attachmentMap.set(attachment.content, localPath);
     } catch (error) {
+      budget.markSkipped(attachment.id, error);
       warnDownloadFailed(attachmentMap, attachment, error);
     }
   }
@@ -213,9 +223,10 @@ async function downloadEmbeddedAttachment(
   url: string,
   outputDir: string,
   downloaded: Map<string, string>,
+  budget: AttachmentBudget,
 ): Promise<void> {
   const id = attachmentIdFromUrl(url);
-  if (!id) return;
+  if (!id || budget.isSkipped(id)) return;
 
   let filename: string | undefined;
   try {
@@ -245,9 +256,11 @@ async function downloadEmbeddedAttachment(
       },
       outputDir,
       downloaded,
+      budget,
     );
     downloaded.set(url, localPath);
   } catch (error) {
+    budget.markSkipped(id, error);
     warnDownloadFailed(downloaded, { id, filename }, error);
   }
 }
@@ -257,12 +270,14 @@ async function downloadEmbeddedAttachment(
  *
  * @param htmlContent - HTML containing `/rest/api/.../attachment/content/` links
  * @param existingMap - Optional map to merge new downloads into
+ * @param budget - Limits shared by the downloads of a run
  */
 export async function downloadAttachmentsFromContent(
   connection: JiraConnection,
   htmlContent: string,
   outputDir: string,
   existingMap?: Map<string, string>,
+  budget: AttachmentBudget = new AttachmentBudget(),
 ): Promise<Map<string, string>> {
   const attachmentMap = existingMap || new Map<string, string>();
   const urls = findAttachmentUrls(htmlContent, connection.siteUrl);
@@ -278,7 +293,7 @@ export async function downloadAttachmentsFromContent(
   for (const url of urls) {
     if (attachmentMap.has(url)) continue;
 
-    await downloadEmbeddedAttachment(connection, url, outputDir, attachmentMap);
+    await downloadEmbeddedAttachment(connection, url, outputDir, attachmentMap, budget);
   }
 
   return attachmentMap;

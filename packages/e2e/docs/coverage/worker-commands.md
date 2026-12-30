@@ -462,7 +462,10 @@ loopback recorder, and every case asserts it received zero requests.
   (`Bun.spawn({ terminal })`) against `providers/fake-sentry.ts`. A valid token
   writes exactly one `[[error_monitors]]` entry and a mode-`0600` token file,
   and the token stays out of `workspace.toml`. A re-run with `SENTRY_AUTH_TOKEN`
-  in the environment adds no duplicate. A token the fake rejects with 401
+  in the environment adds no duplicate. Comma-separated projects get one monitor
+  each, or nothing when one fails its check; a monitor whose `env_file` has no
+  token gets the entered one, and `worker doctor --json` warns about a token
+  that only the shell has until then. A token the fake rejects with 401
   writes nothing. An unknown `--repo` fails before any prompt, and in a
   two-repo workspace cwd's `origin` selects the repository.
 - The token prompt is visible by design, so the PTY echoes the typed token once.
@@ -736,6 +739,12 @@ where Bun has no PTY support (Windows). GitHub Issues cases run against
 a GitHub `origin` is used without a repository or status-label question, the
 repository is asked for a local `origin` or one with issues disabled, and
 `--customize` asks both.
+
+`tests/local/worker-init-try.test.ts` also covers GitHub, Linear and Jira picked
+as the tracker with the DevIntern sign-in skipped, against a capabilities-only
+relay: exit 2, one question and one wait, a saved tracker and query, the closing
+list in order, the same steps from `worker doctor --json`, and the connection
+offered again by `worker init` and `init`.
 
 ### Worker init against tracker fakes (`worker init --non-interactive`)
 

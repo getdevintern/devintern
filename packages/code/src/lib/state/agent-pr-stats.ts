@@ -5,6 +5,8 @@ import type { Database } from "bun:sqlite";
 import type { ChangeRequestIdentity } from "../code-host/index";
 import { parseAgentPrRows } from "./agent-pr-row";
 import type { AgentPr } from "./agent-pr-row";
+import { readAgentPrWork } from "./agent-pr-work";
+import type { AgentPrWork } from "./agent-pr-work";
 import { isPrRef } from "./pr-ref";
 import { readColumnNames } from "./worker-state-schema";
 
@@ -120,6 +122,8 @@ export interface RepositoryPrs {
   open: AgentPr[];
   /** Closed PRs that may belong to the period: how or when they closed was never recorded. */
   unknown: number;
+  /** Why the work of each listed PR was done, by web URL; absent when no run is known to have opened it. */
+  work: ReadonlyMap<string, AgentPrWork>;
 }
 
 /**
@@ -132,7 +136,7 @@ export function listRepositoryPrs(
   { provider, instanceUrl, projectPath }: RepositoryIdentity,
   inPeriod: (time: number) => boolean,
 ): RepositoryPrs {
-  const result: RepositoryPrs = { merged: [], closed: [], open: [], unknown: 0 };
+  const result: Omit<RepositoryPrs, "work"> = { merged: [], closed: [], open: [], unknown: 0 };
   // `repo` equals the project path, and is the only name a legacy registry has.
   const rows = db
     .query("SELECT * FROM agent_prs WHERE lower(repo) = lower(?) ORDER BY created_at, pr_number")
@@ -154,7 +158,14 @@ export function listRepositoryPrs(
   }
   result.merged.sort((a, b) => (a.mergedAt ?? 0) - (b.mergedAt ?? 0));
   result.closed.sort((a, b) => a.updatedAt - b.updatedAt);
-  return result;
+  const listed = [...result.merged, ...result.closed, ...result.open];
+  return {
+    ...result,
+    work: readAgentPrWork(
+      db,
+      listed.map((pr) => pr.webUrl),
+    ),
+  };
 }
 
 /** How each of these PRs stands, by its web URL. A PR the registry does not hold is not in the result. */

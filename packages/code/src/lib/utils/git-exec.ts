@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from "child_process";
-import { statSync } from "fs";
 import { lstat } from "fs/promises";
-import { join } from "path";
+import { join, resolve } from "path";
 import { isTrialRun } from "../automation/trial-env";
 import { refreshGitHubToken } from "../code-host/github/auth";
 import { isGitHubHttpsRemote, storedGitHubReauthError } from "../code-host/github/reauth-guard";
+import { explainConfigLockPlaceholder } from "./config-lock-placeholder";
 import {
   gitCredentialEnv,
   gitSubcommand,
@@ -14,6 +14,7 @@ import {
 import { commitIdentityEnv, isGitCommitCommand } from "./git-identity";
 import { isSandboxPlaceholderEntry } from "./git-stage";
 import { Utils } from "./registry";
+import { sharedCloneGitEnv } from "./shared-clone-git-env";
 import { EXCLUDES_FILE_CONFIG_ARGS, inheritedExcludesFileFrom } from "./sandbox-placeholders";
 
 /** Network subcommands that always contact a remote (`remote`/`submodule` often do not). */
@@ -81,7 +82,11 @@ export async function executeGitCommand(
   }
 
   return new Promise((resolve) => {
-    const gitEnv = gitCredentialEnv(args, baseEnv, { cwd: spawnCwd });
+    const gitEnv = sharedCloneGitEnv(
+      args,
+      gitCredentialEnv(args, baseEnv, { cwd: spawnCwd }),
+      spawnCwd,
+    );
     const useProcessGroup = Boolean(options?.timeoutMs) && process.platform !== "win32";
     const git = spawn("git", args, {
       stdio: ["pipe", "pipe", "pipe"],
@@ -308,37 +313,21 @@ const CONFIG_LOCK_PATH = /could not lock config file (.+?): File exists/i;
 
 /**
  * Explain a config lock failure caused by a sandbox placeholder rather than a
- * concurrent git process.
- *
- * Git writes its lock files with content and removes them within
- * milliseconds. An empty, read-only `config.lock` that persists is instead the
- * mount point a bubblewrap sandbox (e.g. Claude Code's) creates when it masks
- * the config of a repository it was granted write access to. It stays until
- * that sandboxed command exits, so no retry backoff outlasts it.
+ * concurrent git process (see `config-lock-placeholder.ts`). Git writes its
+ * own lock files with content and removes them within milliseconds.
  *
  * @param result - A failed git result
+ * @param cwd - Directory the command ran in; git names the config of a bare
+ *   repository relative to it
  * @returns A hint to append to the error, or undefined when the lock looks
  *   like an ordinary one (or is already gone).
  */
-export function describeConfigLockPlaceholder(result: {
-  output?: string;
-  error?: string;
-}): string | undefined {
+export function describeConfigLockPlaceholder(
+  result: { output?: string; error?: string },
+  cwd: string = process.cwd(),
+): string | undefined {
   const match = CONFIG_LOCK_PATH.exec(`${result.error ?? ""}\n${result.output ?? ""}`);
-  if (!match?.[1]) return undefined;
-  const lockPath = `${match[1]}.lock`;
-  try {
-    const stat = statSync(lockPath);
-    if (!stat.isFile() || stat.size !== 0 || (stat.mode & 0o222) !== 0) return undefined;
-  } catch {
-    return undefined;
-  }
-  return (
-    `${lockPath} is an empty read-only file, which is the mount point a sandboxed agent ` +
-    `leaves while one of its commands runs (not a lock held by git). It clears when that ` +
-    `command exits; do not delete it by hand. Check that no agent sandbox is granted write ` +
-    `access to the shared repository directory itself.`
-  );
+  return match?.[1] ? explainConfigLockPlaceholder(resolve(cwd, `${match[1]}.lock`)) : undefined;
 }
 
 /**
@@ -374,7 +363,9 @@ export async function executeGitCommandWithConfigLockRetry(
     await Bun.sleep(delayMs);
     result = await Utils.executeGitCommand(args, options);
   }
-  const placeholder = result.success ? undefined : describeConfigLockPlaceholder(result);
+  const placeholder = result.success
+    ? undefined
+    : describeConfigLockPlaceholder(result, options?.cwd);
   return placeholder
     ? { ...result, error: `${result.error ?? ""}\n${placeholder}`.trim() }
     : result;

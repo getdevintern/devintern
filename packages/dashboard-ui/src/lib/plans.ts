@@ -61,7 +61,7 @@ export interface PlansResponse {
 export interface PlanTaskResult {
   outcome: string;
   prUrl?: string;
-  prState?: string;
+  prState?: "open" | "merged" | "closed";
   runId?: number;
   error?: string;
 }
@@ -112,6 +112,8 @@ export type PlanTaskDecision = { eventId: number; at: number; reason: string } &
 export interface PlanTaskView {
   localId: string;
   title: string;
+  /** What the task asks for (Markdown); only while the plan is a draft. */
+  brief?: string;
   repo: string;
   dependsOn: string[];
   dependencyMode?: string;

@@ -127,11 +127,14 @@ export interface FakeGitlabDiscussionReply {
  *
  * `POST merge_requests` answers 409 while an open MR already exists for the
  * same source branch, the way GitLab does, so a client that falls back to the
- * open-MR lookup reuses it instead of opening a duplicate.
+ * open-MR lookup reuses it instead of opening a duplicate. Set `rejection` to
+ * refuse every create instead.
  */
 export interface FakeGitlabMergeRequestCreation {
   /** Project labels served from `GET labels`. Defaults to none. */
   labels?: string[];
+  /** Answer every `POST merge_requests` with this error; no MR is created. */
+  rejection?: { status: number; message: string };
 }
 
 /** A `POST merge_requests` answer held back by {@link FakeGitlabForge.holdMergeRequestCreate}. */
@@ -577,6 +580,8 @@ export class FakeGitlabForge {
    * already uses the source branch (GitLab's duplicate guard), else create.
    */
   private async createMergeRequest(request: Request): Promise<Response> {
+    const rejection = this.options.mergeRequestCreation?.rejection;
+    if (rejection) return json({ message: [rejection.message] }, rejection.status);
     const body = await readJsonBody(request);
     const source = typeof body.source_branch === "string" ? body.source_branch : "";
     const target = typeof body.target_branch === "string" ? body.target_branch : "";

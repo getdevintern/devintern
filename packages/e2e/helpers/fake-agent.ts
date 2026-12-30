@@ -609,7 +609,10 @@ if (mode === "auto-review-fix") {
 // leaves the marker in place so every retry fails the hook again. `edit` also
 // leaves it, but changes another file each turn. `push` changes
 // nothing and pushes HEAD, as an agent does after an intermittent pre-push failure.
-// `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores.
+// `rewind` resets the branch to the commit before the implementation, which
+// removes the marker together with the work.
+// `E2E_HOOK_FIX_GREETING` overrides the greeting a fix restores, and
+// `E2E_HOOK_FIX_EXIT` (default 0) is the exit code after any of these.
 if (mode === "hook-fix") {
   const marker = process.env.E2E_HOOK_MARKER;
   const behavior = process.env.E2E_HOOK_FIX ?? "noop";
@@ -643,10 +646,21 @@ if (mode === "hook-fix") {
     });
     if (push.exitCode !== 0) throw new Error(push.stdout.toString() + push.stderr.toString());
     console.log("The push succeeded on the first try, so there was nothing to fix.");
+  } else if (behavior === "rewind") {
+    const git = (...args: string[]) => {
+      const step = Bun.spawnSync(["git", ...args], { stdout: "pipe", stderr: "pipe" });
+      if (step.exitCode !== 0) throw new Error(step.stdout.toString() + step.stderr.toString());
+      return step.stdout.toString();
+    };
+    if (!marker || !git("show", "HEAD:src/greeting.ts").includes(marker)) {
+      throw new Error("HEAD is not the marked implementation; refusing to reset this workspace");
+    }
+    git("reset", "--hard", "HEAD~1");
+    console.log("Reset the branch to the commit before the implementation.");
   } else {
     console.log("Inspected the hook failure and left src/greeting.ts unchanged.");
   }
-  process.exit(0);
+  process.exit(Number(process.env.E2E_HOOK_FIX_EXIT ?? "0"));
 }
 // Opt-in: implement by writing only this new file, for tests that decide by which
 // path a pull request changes.

@@ -13,6 +13,8 @@ import type {
   WorkerResponse,
 } from "@/lib/api";
 import type { OverviewResponse } from "@/lib/api-overview";
+import { OPEN_SUGGESTIONS_URL } from "@/lib/api-suggestions";
+import type { OpenSuggestionsResponse } from "@/lib/api-suggestions";
 import { browserTimeZone } from "@/lib/run-activity";
 import type { NotificationListResponse } from "@/lib/api-notifications";
 import { NOTIFICATION_POLL_MS } from "@/components/notifications/NotificationBell";
@@ -29,6 +31,7 @@ import { RepoSection } from "@/components/overview/RepoSection";
 import { HarnessSection } from "@/components/overview/HarnessSection";
 import { TrackerSection } from "@/components/overview/TrackerSection";
 import { AdvisorPanel } from "@/components/overview/AdvisorSection";
+import { SuggestionsBlock } from "@/components/overview/SuggestionsSection";
 import { SharePromptPanel } from "@/components/overview/SharePromptPanel";
 // oxlint-disable-next-line import/no-unassigned-import -- meter and chain styles
 import "./overview.css";
@@ -41,6 +44,7 @@ export function OverviewScreen({
   queuedWork = null,
   needsYou = null,
   waitingOnReview = null,
+  suggestions = null,
   sharePanel = null,
   advisorPanel = null,
   now,
@@ -55,6 +59,8 @@ export function OverviewScreen({
   needsYou?: NotificationListResponse | null;
   /** Unresolved escalations (`total` only), split out of the Needs you count. */
   waitingOnReview?: NotificationListResponse | null;
+  /** Open follow-ups of automation runs; the block hides when there are none. */
+  suggestions?: OpenSuggestionsResponse | null;
   /** Share nudge (weekly card or milestone); leads the side column, renders nothing when idle. */
   sharePanel?: ReactNode;
   /** The advisor's findings, under the work they are about. */
@@ -81,6 +87,8 @@ export function OverviewScreen({
       </div>
 
       <NeedsYouBlock list={needsYou} now={now} waitingOnReview={waitingOnReview?.total} />
+
+      <SuggestionsBlock list={suggestions} now={now} />
 
       <WorkerFacts overview={overview} workerInfo={workerInfo} now={now} />
 
@@ -183,6 +191,10 @@ export function OverviewView() {
     NOTIFICATION_POLL_MS,
     { refreshOn: NOTIFICATIONS_CHANGED_EVENT },
   );
+  const { data: suggestions } = usePoll<OpenSuggestionsResponse>(
+    OPEN_SUGGESTIONS_URL,
+    NOTIFICATION_POLL_MS,
+  );
   // Share nudges: the last 7 days and all time, bucketed in the viewer's
   // timezone like the share dialog. Slow-moving, so poll rarely.
   const zone = browserTimeZone();
@@ -209,6 +221,7 @@ export function OverviewView() {
       queuedWork={queuedWork}
       needsYou={needsYou}
       waitingOnReview={waitingOnReview}
+      suggestions={suggestions}
       sharePanel={<SharePromptPanel week={weekStats} allTime={allTimeStats} now={now} />}
       advisorPanel={<AdvisorPanel now={now} />}
       now={Math.max(now, data.generatedAt)}

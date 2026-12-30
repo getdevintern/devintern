@@ -15,8 +15,20 @@ export function matchesQuery(entry: Pick<LogEntry, "message">, rawQuery: string)
   return entry.message.toLowerCase().includes(query);
 }
 
-/** Empty-state copy for the Logs view; a level filter is always named. */
+/**
+ * Empty-state copy for the Logs view; a level filter is always named, and
+ * `unread` says the capture files were only read in part.
+ */
 export function emptyLogsCopy(
+  level: WorkerLogLevel | "all",
+  query: string,
+  unread = false,
+): { title: string; body: string } {
+  const copy = readLogsCopy(level, query);
+  return unread ? { ...copy, body: `Older entries were not read. ${copy.body}` } : copy;
+}
+
+function readLogsCopy(
   level: WorkerLogLevel | "all",
   query: string,
 ): { title: string; body: string } {

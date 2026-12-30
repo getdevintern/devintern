@@ -104,7 +104,7 @@ test("below admin the packs are readable and the buttons say why they are off", 
   const h = await mount({ level: "act" });
   const button = h.button(/^Add automation:/);
   expect(button?.disabled).toBe(true);
-  expect(button?.title).toContain("[dashboard.access]");
+  expect(button?.title).toStartWith("Needs admin access on this worker: ");
   // Trying one needs only `act`.
   await h.click(h.button(/^Try it once: CI/));
   await h.settle();

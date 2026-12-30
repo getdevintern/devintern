@@ -10,22 +10,23 @@
  *                                       automation licenses).
  *
  * When the check server or the sign-in server is unreachable (network error,
- * 5xx), a cached last-known-good entitlement is honored for a 72-hour grace
+ * timeout, 5xx), a cached last-known-good entitlement is honored for a 72-hour grace
  * window so an outage on our side never blocks a paying customer's automation.
  * Definitive denials (invalid key, not entitled, 401) clear the cache and fail
  * immediately.
  */
 
-import { getAuthenticatedUser, getAuthStatus } from "@devintern/auth";
+import { getAuthStatus } from "@devintern/auth";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "@devintern/auth";
 import { fetchWithRetry } from "@devintern/utils";
 import {
+  LICENSE_REQUEST_TIMEOUT_MS,
   getAllowedBenefits,
   isAutomationSource,
-  validatePolarLicenseKey,
 } from "@getdevintern/license-policy";
-import type { EntitlementSource, ValidatedPolarKey } from "@getdevintern/license-policy";
+import type { EntitlementSource } from "@getdevintern/license-policy";
 import { authUnavailableResult } from "./auth-unavailable";
+import { validateLicenseKey } from "./license-key-validation";
 import {
   WORKER_PILOT_DOCS_URL,
   isPilotOverReason,
@@ -128,6 +129,8 @@ export interface LicenseCheckOptions {
   loginCommand?: string;
   /** Base delay between entitlement retries in ms (defaults to 500). */
   retryBaseDelayMs?: number;
+  /** Time limit for one license request in ms (defaults to 15 seconds). */
+  requestTimeoutMs?: number;
   /**
    * Environment to read `LICENSE_KEY` and `DEVINTERN_SKIP_LICENSE_CHECK` from
    * (defaults to `process.env`), for callers that compose a workspace env
@@ -280,6 +283,7 @@ async function checkEntitlementViaWebsite(
         maxRetries: ENTITLEMENT_MAX_RETRIES,
         baseDelay: options.retryBaseDelayMs ?? 500,
         jitter: false,
+        attemptTimeoutMs: options.requestTimeoutMs ?? LICENSE_REQUEST_TIMEOUT_MS,
       },
     );
 
@@ -310,52 +314,24 @@ async function checkEntitlementViaWebsite(
 }
 
 /**
- * Validates a key through devintern.com, which runs the same keyless Polar
- * check from its own network. Used when the direct request fails: Polar's
- * edge answers some hosting-provider IP ranges (DigitalOcean, for one) with a
- * Cloudflare 403 that says nothing about the key.
- *
- * @throws {Error} When devintern.com is unreachable or does not give a verdict.
+ * {@link checkEntitlementViaWebsite}, asked once more with a new token when the
+ * server refuses the first one: it may have expired in transit or been
+ * replaced. When the sign-in server cannot be reached for the new token,
+ * nobody has refused the session itself yet, so that is no denial.
  */
-async function validateKeyViaWebsite(key: string): Promise<ValidatedPolarKey> {
-  const response = await fetch(`${resolveApiBase()}/api/license/validate-key`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key }),
-  });
-  const body = (await response.json().catch(() => null)) as {
-    valid?: unknown;
-    benefitId?: unknown;
-  } | null;
-  if (!response.ok || typeof body?.valid !== "boolean") {
-    throw new Error(`devintern.com license validation failed (${response.status})`);
-  }
-  return {
-    valid: body.valid,
-    benefitId: typeof body.benefitId === "string" ? body.benefitId : undefined,
-  };
-}
+async function checkAccountEntitlement(
+  options: LicenseCheckOptions,
+  accessToken: string,
+): Promise<EntitlementCheckResult | { status: "auth_unavailable"; reason: string }> {
+  const result = await checkEntitlementViaWebsite(options, accessToken);
+  if (result.status !== "not_entitled" || !result.sessionRejected) return result;
 
-/**
- * Validates a key with Polar directly, then through devintern.com when Polar
- * fails without a verdict (blocked, 5xx, network error). A definitive answer
- * from either one wins.
- *
- * @throws {Error} When neither gives a verdict; the message names both causes.
- */
-async function validateLicenseKey(key: string): Promise<ValidatedPolarKey> {
-  try {
-    return await validatePolarLicenseKey(key);
-  } catch (polarError) {
-    const polarMessage = polarError instanceof Error ? polarError.message : String(polarError);
-    try {
-      return await validateKeyViaWebsite(key);
-    } catch (websiteError) {
-      const websiteMessage =
-        websiteError instanceof Error ? websiteError.message : String(websiteError);
-      throw new Error(`${polarMessage}; ${websiteMessage}`, { cause: polarError });
-    }
-  }
+  const auth = await getAuthStatus(options.supabaseConfig, {
+    rejectedAccessToken: accessToken,
+  }).catch(() => null);
+  if (auth?.status === "unavailable") return { status: "auth_unavailable", reason: auth.reason };
+  if (auth?.status !== "signed-in") return result;
+  return checkEntitlementViaWebsite(options, auth.user.accessToken);
 }
 
 /** Validate an explicit `LICENSE_KEY` with Polar (or devintern.com as a fallback). */
@@ -365,7 +341,10 @@ async function checkExplicitLicenseKey(
 ): Promise<LicenseCheckResult> {
   const { productKey, supabaseConfig, requireAutomation = false } = options;
   try {
-    const result = await validateLicenseKey(explicitKey);
+    const result = await validateLicenseKey(explicitKey, {
+      apiBase: resolveApiBase(),
+      timeoutMs: options.requestTimeoutMs ?? LICENSE_REQUEST_TIMEOUT_MS,
+    });
     if (!result.valid) {
       clearCachedEntitlement(supabaseConfig);
       return {
@@ -502,18 +481,9 @@ export async function checkLicense(options: LicenseCheckOptions): Promise<Licens
   let denial: EntitlementDenial | undefined;
 
   if (user?.accessToken) {
-    const check = (accessToken: string) => checkEntitlementViaWebsite(options, accessToken);
-    let entitlementResult = await check(user.accessToken);
-
-    // The token may have expired in transit or been replaced: refresh it and
-    // ask once more before calling the session rejected.
-    if (entitlementResult.status === "not_entitled" && entitlementResult.sessionRejected) {
-      const refreshed = await getAuthenticatedUser(supabaseConfig, {
-        rejectedAccessToken: user.accessToken,
-      }).catch(() => null);
-      if (refreshed?.accessToken) {
-        entitlementResult = await check(refreshed.accessToken);
-      }
+    const entitlementResult = await checkAccountEntitlement(options, user.accessToken);
+    if (entitlementResult.status === "auth_unavailable") {
+      return authUnavailableResult(options, entitlementResult.reason);
     }
 
     if (entitlementResult.status === "entitled") {
@@ -713,12 +683,24 @@ export async function activateWorkerTrial(options: {
   productKey: string;
   supabaseConfig: SupabaseAuthConfig;
   retryBaseDelayMs?: number;
+  /** Time limit for one license request in ms (defaults to 15 seconds). */
+  requestTimeoutMs?: number;
   /** Sign-in command named in the message (defaults to `devintern login`). */
   loginCommand?: string;
 }): Promise<LicenseCheckResult> {
   let user: AuthenticatedUser | null = null;
   try {
-    user = await getAuthenticatedUser(options.supabaseConfig);
+    const auth = await getAuthStatus(options.supabaseConfig);
+    if (auth.status === "unavailable") {
+      return {
+        valid: false,
+        source: "none",
+        message: `Could not start the free Worker Pilot: could not reach the sign-in server (${auth.reason}).`,
+        retryable: true,
+        authUnavailable: true,
+      };
+    }
+    if (auth.status === "signed-in") user = auth.user;
   } catch {
     // Render the same actionable login requirement as a missing session.
   }
@@ -747,6 +729,7 @@ export async function activateWorkerTrial(options: {
         maxRetries: ENTITLEMENT_MAX_RETRIES,
         baseDelay: options.retryBaseDelayMs ?? 500,
         jitter: false,
+        attemptTimeoutMs: options.requestTimeoutMs ?? LICENSE_REQUEST_TIMEOUT_MS,
       },
     );
     if (!response.ok) {

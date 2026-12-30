@@ -13,7 +13,7 @@ tags: ["linear", "devintern/code", "integration"]
 
 DevIntern Code reads a Linear issue (description, labels, attachments, comments), checks that it is clear enough to implement, moves it through your workflow states, runs your coding agent, opens a pull request, and posts the result back on the issue.
 
-Files uploaded to Linear, whether attached to the issue or embedded in its description or comments, are downloaded for the agent. Other attachment links, such as designs or pull requests, are not downloaded.
+Files uploaded to Linear, whether attached to the issue or embedded in its description or comments, are downloaded for the agent. Other attachment links, such as designs or pull requests, are not downloaded. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 
@@ -24,7 +24,7 @@ Files uploaded to Linear, whether attached to the issue or embedded in its descr
 
 Linear sign-in needs a relay with it enabled; otherwise DevIntern asks for, or uses, an [API key](#use-an-api-key-instead). `worker connect linear` does not switch to the key on its own when it cannot check the relay or an OAuth connection is already saved: try again, or add `--api-key`.
 
-`devintern worker init` offers this first when you pick Linear: choose **Connect with Linear**, sign in to DevIntern if asked, and a **Linear workspace admin** approves in the browser. It then takes the default team key from your organization, or asks for it when there are several teams.
+`devintern worker init` offers this first when you pick Linear: choose **Connect with Linear**, sign in to DevIntern if asked, and a **Linear workspace admin** approves in the browser. It then takes the default team key from your organization, or asks for it when there are several teams. If you skip the sign-in, setup is saved without Linear: the closing list names `devintern worker connect linear`, and running `devintern worker init` again offers the connection again.
 
 To connect an existing worker, after `devintern worker login`:
 

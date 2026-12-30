@@ -200,10 +200,14 @@ describe("a trial", () => {
 });
 
 test("adding needs admin", async () => {
+  const limits = {
+    act: "Needs admin access on this worker: ",
+    read: "Read-only from this device: ",
+  };
   for (const level of ["act", "read"] as const) {
     const h = await mount({ diff: NONE, level });
     expect(h.button("Add automation")?.disabled).toBe(true);
-    expect(h.button("Add automation")?.title).toContain("[dashboard.access]");
+    expect(h.button("Add automation")?.title).toStartWith(limits[level]);
     if (level === "act") await h.close();
   }
 });

@@ -5,7 +5,8 @@
  *
  * One-shot runs of the built CLI cover `jira-attachments.ts` and
  * `JiraConnection.fetchFromSite` (`packages/task-trackers/src/clients`) with
- * `downloadTaskAttachments` on top, up to the prompt the agent receives.
+ * `downloadTaskAttachments` on top, up to the prompt the agent receives, and
+ * the per-file size and time limits of `attachment-download.ts`.
  */
 
 import { expect, test } from "bun:test";
@@ -17,9 +18,13 @@ import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-p
 import type { RecordingProxy } from "../../helpers/recording-proxy";
 import { FakeAtlassian } from "../../providers/fake-atlassian";
 import { FakeJiraTracker } from "../../providers/fake-jira";
+import { startDeclaredSizeHost } from "../../providers/fake-jira-attachments";
+import type { FakeEndlessBody } from "../../providers/fake-jira-attachments";
 import { FakeUploadHost } from "../../providers/fake-linear-uploads";
 
 const ATLASSIAN_PRELOAD = join(import.meta.dir, "../../helpers/atlassian-redirect-preload.cjs");
+const TIMEOUT_PRELOAD = join(import.meta.dir, "../../helpers/attachment-timeout-preload.cjs");
+const MB = 1024 * 1024;
 const GATEWAY = "https://api.atlassian.com/ex/jira";
 const PNG = "image/png";
 
@@ -360,6 +365,111 @@ test.skipIf(!existsSync(cliPath))(
       } finally {
         await atlassian.cleanup();
       }
+    });
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI gives up on a stalled Jira attachment and still runs the task",
+  async () => {
+    await withScenario(async (scenario) => {
+      const { run, jira } = scenario;
+      const { attachments } = jira;
+      const stalledFile = join(run.root, "stall-reached");
+      const timerLog = join(run.root, "attachment-timers.log");
+      const { key: issueKey } = await createIssue(jira);
+      const stalled = attachments.add({
+        issueKey,
+        filename: "stalled.bin",
+        content: { stalled: { onStall: () => writeFileSync(stalledFile, "") } },
+      });
+      const bytes = randomBytes();
+      const healthy = attachments.add({ issueKey, filename: "healthy.txt", content: { bytes } });
+
+      const result = await runIssue(scenario, issueKey, {
+        env: {
+          ...jira.environment(),
+          E2E_ATTACHMENT_STALLED_FILE: stalledFile,
+          E2E_ATTACHMENT_TIMER_LOG: timerLog,
+        },
+        bunArgs: ["--preload", TIMEOUT_PRELOAD],
+      });
+
+      // Also proves that no partial `stalled.bin` is left behind.
+      expectSaved(result, { "healthy.txt": bytes });
+      expect(result.prompt).toContain(`](${stalled.url})`);
+      expect(
+        result.output.split("\n").filter((line) => line.includes("Could not download")),
+      ).toEqual([
+        expect.stringContaining(
+          "Could not download attachment stalled.bin: not finished within the 5-minute limit per file",
+        ),
+      ]);
+      expect(attachments.requests).toEqual(
+        [stalled, healthy].map(({ url }) => new URL(url).pathname),
+      );
+      // One 5-minute timer per download and no other, so the preload fired the right one.
+      expect(readFileSync(timerLog, "utf8")).toBe("armed\nfired\narmed\n");
+    });
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+/**
+ * Run an issue that lists and embeds one oversized file, ahead of a healthy
+ * one. The oversized file must be requested once, reported once and not saved.
+ */
+async function expectOversizedSkipped(
+  scenario: Scenario,
+  content: { redirect: string } | { endless: FakeEndlessBody },
+): Promise<void> {
+  const { attachments } = scenario.jira;
+  const big = attachments.add({ filename: "big.bin", content });
+  const { key: issueKey } = await createIssue(scenario.jira, `![big](${big.url})`);
+  attachments.listOn(issueKey, big.id);
+  const bytes = randomBytes();
+  const healthy = attachments.add({ issueKey, filename: "healthy.txt", content: { bytes } });
+
+  const result = await runIssue(scenario, issueKey);
+
+  expectSaved(result, { "healthy.txt": bytes });
+  expect(result.prompt).toContain(`](${big.url})`);
+  expect(result.output.split("\n").filter((line) => line.includes("Could not download"))).toEqual([
+    expect.stringContaining(
+      "Could not download attachment big.bin: larger than the 100 MB limit per file",
+    ),
+  ]);
+  // No metadata or second content request for the embedded link.
+  expect(attachments.requests).toEqual([big, healthy].map(({ url }) => new URL(url).pathname));
+}
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI refuses a Jira attachment whose Content-Length is over 100 MB",
+  async () => {
+    await withScenario(async (scenario) => {
+      // The body never arrives, so only the declared size can end the download early.
+      const host = await startDeclaredSizeHost(100 * MB + 1);
+      try {
+        await expectOversizedSkipped(scenario, { redirect: host.url });
+        expect(host.requests()).toBe(1);
+      } finally {
+        host.stop();
+      }
+    });
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "built CLI stops reading a chunked Jira attachment at 100 MB",
+  async () => {
+    await withScenario(async (scenario) => {
+      // The cap is far enough past the limit to tell an early stop from a full read.
+      const endless: FakeEndlessBody = { capBytes: 150 * MB, sentBytes: 0 };
+      await expectOversizedSkipped(scenario, { endless });
+      expect(endless.sentBytes).toBeGreaterThan(100 * MB);
+      expect(endless.sentBytes).toBeLessThan(endless.capBytes);
     });
   },
   AGENT_TEST_TIMEOUT_MS,

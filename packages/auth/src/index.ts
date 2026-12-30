@@ -47,7 +47,6 @@ export {
 } from "./login-provider";
 export {
   AUTH_CALLBACK_TIMEOUT_MS,
-  DEFAULT_REMOTE_AUTH_CALLBACK_PORT,
   EMAIL_AUTH_CALLBACK_TIMEOUT_MS,
   createAuthCallbackServer,
   parsePastedCallback,
@@ -63,12 +62,7 @@ export {
   type HandOff,
   type HandOffResult,
 } from "./hand-off";
-export {
-  canOpenBrowser,
-  isRemoteCliSession,
-  openBrowser,
-  resolveAuthCallbackPort,
-} from "./runtime";
+export { canOpenBrowser, isRemoteCliSession, openBrowser } from "./runtime";
 export {
   PENDING_LOGIN_FILE,
   PENDING_LOGIN_TTL_MS,

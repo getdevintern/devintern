@@ -26,9 +26,25 @@ export interface AccessMe {
 
 export type PageChatLevel = "admin" | "act";
 
-/** Tooltip on controls above the caller's level. */
-export const READ_ONLY_HINT =
-  "Read-only from this device: ask the worker owner to add your Tailscale login to [dashboard.access]";
+const READ_ONLY = "Read-only from this device";
+const TAILSCALE_REMEDY = "ask the worker owner to add your Tailscale login to [dashboard.access]";
+
+/** Tooltip on controls a Tailscale caller without `act` may not use. */
+export const READ_ONLY_HINT = `${READ_ONLY}: ${TAILSCALE_REMEDY}`;
+
+/** How this caller could get a higher level. */
+function accessRemedy(caller: AccessCaller): string {
+  switch (caller.kind) {
+    case "tailscale":
+      return TAILSCALE_REMEDY;
+    case "token":
+      return "this access token's level is too low";
+    // A local caller is always admin, so only anonymous ones get here.
+    case "local":
+    case "remote-anonymous":
+      return "open the dashboard on the worker's machine, use an access token, or sign in through Tailscale Serve";
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -115,13 +131,22 @@ export function usePageChatAllowed(): boolean {
   return accessAllows(me, pageChatLevelOf(me));
 }
 
+/** Why `me` may not use a control that needs `level`; undefined when it may. */
+export function accessHint(me: AccessMe | null, level: AccessLevel): string | undefined {
+  if (!me || accessAllows(me, level)) return undefined;
+  const limit =
+    level === "admin" && accessAllows(me, "act") ? "Needs admin access on this worker" : READ_ONLY;
+  return `${limit}: ${accessRemedy(me.caller)}`;
+}
+
 /**
  * Gate for a control that needs `level`: `allowed`, and the tooltip to show
  * when it is not.
  */
 export function useAccessGate(level: AccessLevel): { allowed: boolean; hint?: string } {
   const me = useAccess();
-  return accessAllows(me, level) ? { allowed: true } : { allowed: false, hint: READ_ONLY_HINT };
+  const hint = accessHint(me, level);
+  return hint ? { allowed: false, hint } : { allowed: true };
 }
 
 /** Short label for the sidebar identity indicator. */

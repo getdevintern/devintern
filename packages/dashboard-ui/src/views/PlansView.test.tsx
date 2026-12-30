@@ -146,7 +146,7 @@ test("the plan page shows goal, collapsible contract, tasks, warnings and timeli
   expect(html).toContain('href="https://github.com/acme/backend/pull/9"');
   // Dependencies and the waiting reason.
   expect(html).toContain("after api (stacked)");
-  expect(html).toContain("waiting for local-api-retry to open its PR");
+  expect(html).toContain("waiting for api to open its PR");
   // Dependents are indented under what they wait for.
   expect(html).toContain("margin-left:1.25rem");
   expect(html).toContain("Proposed by cli");
@@ -172,4 +172,112 @@ test("event text covers cancel details", () => {
       detail: { cancelled: ["a"], running: ["b"], reason: "scope changed" },
     }),
   ).toBe("Cancelled by cli: 1 pending withdrawn, 1 left running — scope changed");
+});
+
+/** One merged, one open and one closed PR, and a task waiting for the open one. */
+function mergeWaitPlan(overrides: Partial<PlanView> = {}): PlanView {
+  const done = (localId: string, number: number, prState: "open" | "merged" | "closed") => ({
+    localId,
+    title: `Title ${localId}`,
+    repo: "web",
+    dependsOn: [],
+    taskKey: `local-${localId}`,
+    status: "done" as const,
+    result: { outcome: "pr_opened", prUrl: `https://github.com/a/web/pull/${number}`, prState },
+  });
+  return plan({
+    progress: { total: 4, done: 3, settled: 3 },
+    tasks: [
+      done("a", 1, "merged"),
+      done("b", 2, "open"),
+      done("c", 3, "closed"),
+      {
+        localId: "d",
+        title: "Title d",
+        repo: "web",
+        dependsOn: ["b"],
+        taskKey: "local-d",
+        status: "pending",
+        dependencyState: "waiting",
+        waitingReason: "local-b PR #2 not merged",
+      },
+    ],
+    ...overrides,
+  });
+}
+
+const renderDetail = (view: PlanView) =>
+  renderToStaticMarkup(createElement(PlanDetail, { plan: view }));
+
+/** The markup of one task row's PR state badge. */
+function prBadge(html: string, state: string): string {
+  const at = html.indexOf(`data-pr-state="${state}"`);
+  expect(at).toBeGreaterThan(0);
+  return html.slice(at, html.indexOf("</svg>", at));
+}
+
+test("each task shows its PR's number and state, and a closed one stands out", () => {
+  const html = renderDetail(mergeWaitPlan());
+  for (const text of ["PR #1", "PR #2", "PR #3", "Merged", "Open", "Closed"]) {
+    expect(html).toContain(text);
+  }
+  expect(prBadge(html, "closed")).toContain('data-variant="danger"');
+  expect(prBadge(html, "open")).toContain('data-variant="success"');
+});
+
+test("the merge wait is above the task list, in the header count and the supervisor panel", () => {
+  const html = renderDetail(mergeWaitPlan());
+  const text = html.replace(/<!-- -->|<[^>]+>/g, "").replace(/ +/g, " ");
+  expect(html.indexOf('data-testid="merge-waits"')).toBeGreaterThan(0);
+  expect(html.indexOf('data-testid="merge-waits"')).toBeLessThan(
+    html.indexOf('aria-label="Tasks"'),
+  );
+  expect(text).toContain("Waiting for PR #2 (Title b) to merge. 1 task starts after it: d.");
+  expect(text).toContain("3/4 done, 1 PR open");
+  expect(text).toContain("Waiting for a merge: the plan continues once PR #2 is merged");
+  expect(text).not.toContain("Nothing needs it right now");
+  expect(text).not.toContain("local-b");
+});
+
+test("with several merge waits the supervisor names the open PRs together", () => {
+  const view = mergeWaitPlan();
+  view.tasks.push(
+    {
+      localId: "e",
+      title: "Title e",
+      repo: "web",
+      dependsOn: [],
+      taskKey: "local-e",
+      status: "done",
+      result: { outcome: "pr_opened", prUrl: "https://github.com/a/web/pull/5", prState: "open" },
+    },
+    {
+      localId: "f",
+      title: "Title f",
+      repo: "web",
+      dependsOn: ["e"],
+      taskKey: "local-f",
+      status: "pending",
+      dependencyState: "waiting",
+      waitingReason: "local-e PR #5 not merged",
+    },
+  );
+  const html = renderDetail(view);
+  expect(html).toContain("Waiting for a merge: the plan continues once the open PRs are merged");
+  expect(html).not.toContain("Nothing needs it right now");
+});
+
+test("a completed plan has badges but no wait line or open count", () => {
+  const view = mergeWaitPlan({ status: "completed" });
+  view.tasks = view.tasks.slice(0, 3);
+  const html = renderDetail(view);
+  expect(html).toContain('data-pr-state="open"');
+  expect(html).not.toContain("merge-waits");
+  expect(html).not.toContain("PR open");
+});
+
+test("a result without a recorded PR state keeps the plain link", () => {
+  const html = renderDetail(plan());
+  expect(html).toContain("Pull request");
+  expect(html).not.toContain("data-pr-state");
 });

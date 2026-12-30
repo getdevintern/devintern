@@ -1,6 +1,7 @@
 /**
  * `devintern worker connect datadog` without a terminal: the built CLI checks
  * the token against `FakeDatadogServer` and writes the monitor, or nothing.
+ * One case answers the prompts on a pseudo-terminal.
  *
  * `--site` only accepts real Datadog sites, so `helpers/datadog-redirect-preload.cjs`
  * sends `https://api.<site>` to the fake.
@@ -22,6 +23,7 @@ import { join, resolve } from "node:path";
 import { isolatedEnvironment } from "../../helpers/environment";
 import { cliPath } from "../../helpers/fixture-workspace";
 import { command } from "../../helpers/process";
+import { PtySession, ptyAvailable } from "../../helpers/pty";
 import { FakeDatadogServer } from "../../providers/fake-datadog";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -82,6 +84,37 @@ class Fixture {
     const output = result.stdout + result.stderr;
     expect(output.includes(token), "token in the output").toBe(false);
     return { exitCode: result.exitCode, doc: JSON.parse(result.stdout) as ConnectDocument };
+  }
+
+  /** Answer the prompts on a terminal, with the token exported in the shell. */
+  async connectInTerminal(answers: Array<[prompt: string, answer: string]>) {
+    const session = new PtySession([process.execPath, cliPath, "worker", "connect", "datadog"], {
+      cwd: this.root,
+      env: { ...this.env, DATADOG_ACCESS_TOKEN: TOKEN },
+    });
+    const deadline = Date.now() + 45_000;
+    try {
+      let seen = 0;
+      for (const [prompt, answer] of answers) {
+        for (;;) {
+          const found = session.output.indexOf(prompt, seen);
+          if (found >= 0) {
+            seen = found + prompt.length;
+            break;
+          }
+          if (session.exitCode !== null || Date.now() > deadline) {
+            throw new Error(`No prompt "${prompt}":\n${session.output.replaceAll(TOKEN, "***")}`);
+          }
+          await Bun.sleep(20);
+        }
+        session.write(`${answer}\r`);
+      }
+      const exitCode = await session.waitForExit(deadline);
+      expect(session.rawOutput.includes(TOKEN), "token in the output").toBe(false);
+      return { exitCode, output: session.output };
+    } finally {
+      session.close();
+    }
   }
 
   /** Everything the command may write. */
@@ -208,6 +241,53 @@ cliTest(
       ]);
       expect(added.doc.warnings).toEqual([expect.stringContaining('service "quiet"')]);
       expect(fixture.files().env).toHaveLength(3);
+    }),
+  60_000,
+);
+
+cliTest.skipIf(!ptyAvailable)(
+  "worker connect datadog at a terminal saves a shell-only token, splits services, and leaves configured monitors alone",
+  () =>
+    withFixture(async (fixture) => {
+      const configPath = join(fixture.workspaceDir, "workspace.toml");
+      const monitor = (id: string, service: string, rest = "") =>
+        `\n[[error_monitors]]\nid = "${id}"\nprovider = "datadog"\nrepo = "app"\nservice = "${service}"\n${rest}`;
+      writeFileSync(
+        configPath,
+        readFileSync(configPath, "utf8") +
+          monitor("bare", "e2e-service") +
+          monitor("inline", "billing", `env = { DATADOG_ACCESS_TOKEN = "${ROTATED_TOKEN}" }\n`),
+      );
+      const answers = (services: string): Array<[string, string]> => [
+        ["Datadog site, number or name", ""],
+        ["(separate several with commas): ", services],
+        ["Datadog search filter", ""],
+      ];
+
+      const added = await fixture.connectInTerminal(answers("e2e-service, billing,web"));
+      expect(added.exitCode, added.output).toBe(0);
+      expect(added.output).toContain('monitor "inline" is already configured; it was left alone');
+      expect(added.output).toContain(
+        'edit the [[error_monitors]] entry "inline" in workspace.toml',
+      );
+      expect(added.output).not.toContain("--yes");
+      expect(added.output).not.toContain(ROTATED_TOKEN);
+      expect(added.output).toContain('monitor "bare" updated');
+      expect(added.output).toContain('monitor "datadog-web" added');
+      const after = fixture.files();
+      expect(after.env).toEqual(["bare.env", "datadog-web.env"]);
+      for (const name of after.env) {
+        const path = join(fixture.workspaceDir, "env", name);
+        expect(readFileSync(path, "utf8") === `DATADOG_ACCESS_TOKEN=${TOKEN}\n`).toBe(true);
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      }
+
+      const again = await fixture.connectInTerminal(answers("e2e-service"));
+      expect(again.exitCode, again.output).toBe(0);
+      expect(again.output).toContain('monitor "bare" is already configured');
+      expect(again.output).toContain("worker connect datadog --yes");
+      expect(fixture.files()).toEqual(after);
+      expect(fixture.datadog.searches).toHaveLength(2);
     }),
   60_000,
 );

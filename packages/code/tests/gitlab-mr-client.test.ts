@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -361,5 +361,122 @@ describe("GitLabMRClient", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("GitLabMRClient.createPullRequest failures", () => {
+  const originalRetries = process.env.DEVINTERN_FETCH_MAX_RETRIES;
+
+  beforeEach(() => {
+    // Retryable statuses would otherwise back off for seconds.
+    process.env.DEVINTERN_FETCH_MAX_RETRIES = "0";
+  });
+
+  afterEach(() => {
+    if (originalRetries === undefined) delete process.env.DEVINTERN_FETCH_MAX_RETRIES;
+    else process.env.DEVINTERN_FETCH_MAX_RETRIES = originalRetries;
+  });
+
+  const rejected = (status: number) => () => jsonResponse(status, { message: "Rejected" });
+
+  /**
+   * Create an MR on a healthy project with no open MR, except for the request
+   * `override` answers.
+   */
+  async function createWith(
+    override: (url: string, method: string) => Response | undefined,
+    overrides: Partial<PRInfo> = {},
+  ) {
+    globalThis.fetch = mockFetch(async (url, init) => {
+      const value = String(url);
+      const method = init?.method ?? "GET";
+      const answer = override(value, method);
+      if (answer) return answer;
+      if (value.endsWith("/projects/acme%2Fplatform%2Fwidgets")) return jsonResponse(200, project);
+      if (value.includes("/repository/branches/")) return jsonResponse(200, {});
+      if (value.includes("/merge_requests?")) return jsonResponse(200, []);
+      throw new Error(`Unexpected request: ${method} ${value}`);
+    });
+    return new GitLabMRClient("token").createPullRequest(prInfo(overrides));
+  }
+
+  const onCreate = (respond: () => Response) => (url: string, method: string) =>
+    method === "POST" && url.endsWith("/merge_requests") ? respond() : undefined;
+
+  const failure = (message: string) => ({
+    success: false,
+    message: `GitLab MR creation failed: ${message}`,
+  });
+
+  test.each([400, 404, 422])("%i on creation is permanent", async (status) => {
+    expect(await createWith(onCreate(rejected(status)))).toMatchObject({
+      ...failure("Rejected"),
+      permanent: true,
+    });
+  });
+
+  test.each([401, 403, 409, 429, 500, 502, 503])(
+    "%i on creation stays retryable",
+    async (status) => {
+      const result = await createWith(onCreate(rejected(status)));
+      expect(result).toMatchObject(failure("Rejected"));
+      expect(result.permanent).toBeUndefined();
+    },
+  );
+
+  test("a network error stays retryable", async () => {
+    const result = await createWith(
+      onCreate(() => {
+        throw new Error("fetch failed");
+      }),
+    );
+    expect(result).toMatchObject(failure("fetch failed"));
+    expect(result.permanent).toBeUndefined();
+  });
+
+  test.each([400, 422])("%i with a matching open MR adopts it", async (status) => {
+    const result = await createWith((url, method) => {
+      if (!url.includes("/merge_requests")) return undefined;
+      if (method === "POST") return rejected(status)();
+      return jsonResponse(200, [
+        {
+          iid: 9,
+          web_url: "https://gitlab.com/acme/platform/widgets/-/merge_requests/9",
+          source_branch: "feature/dev-1",
+          target_branch: "main",
+          source_project_id: 17,
+          target_project_id: 17,
+        },
+      ]);
+    });
+    expect(result.success).toBe(true);
+    expect(result.url).toEndWith("/merge_requests/9");
+  });
+
+  test("a project without a default branch is permanent", async () => {
+    const result = await createWith(
+      (url) =>
+        url.endsWith("widgets")
+          ? jsonResponse(200, { ...project, default_branch: null })
+          : undefined,
+      { targetBranch: "" },
+    );
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("has no default branch");
+    expect(result.permanent).toBe(true);
+  });
+
+  test.each([
+    ["project lookup", "widgets", 404, true],
+    ["project lookup", "widgets", 500, undefined],
+    ["target branch", "/branches/main", 404, true],
+    ["target branch", "/branches/main", 500, undefined],
+    ["source branch", "/branches/feature%2Fdev-1", 404, undefined],
+  ])("a %s failure at %s with %i: permanent is %p", async (_name, suffix, status, permanent) => {
+    const result = await createWith((url) =>
+      url.endsWith(suffix) ? rejected(status)() : undefined,
+    );
+    expect(result.success).toBe(false);
+    expect(result.permanent).toBe(permanent);
   });
 });

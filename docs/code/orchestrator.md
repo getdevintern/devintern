@@ -50,16 +50,15 @@ Tasks in different repos, or running in parallel, that talk over an interface ne
 
 ## Enqueue it
 
-- **In the dashboard:** the assistant shows the plan as a card with its tasks, dependencies, and warnings. Press **Enqueue** (needs `act` access), then **Open in Orchestrator** to follow it.
+- **In the dashboard:** open the draft in **Orchestrator**, read the warnings and each task's **Brief**, and press **Enqueue plan** (needs `act` access). This works for every draft, also one proposed from a terminal. When the assistant proposed the plan, its card in the chat has an **Enqueue** button too.
 - **From a terminal agent:** the agent calls `enqueue_plan` after you agree. Your agent host's tool approval is the confirmation. With `[mcp] allow_direct_delegation = false` the tool is refused and you enqueue from the dashboard instead.
-
 - **From the command line:** `devintern worker plans enqueue <planId>`. You are the operator here, so `allow_direct_delegation` does not apply.
 
 Enqueueing is all or nothing: every task is queued, or none is. Repeating it changes nothing. Each task gets the contract under the heading "Shared contract for plan <title>". A task that depends on another starts once the other task's PR is open (`stacked`, the default for repos where DevIntern maintains stacked PRs) or once it has merged (`merged`, set per task with `dependencyMode`). Merging follows each repo's normal auto-merge rules; plans add no hold. See [Dependent Delegated Tasks](delegation-dependencies.md).
 
 ## Follow and cancel
 
-Open **Orchestrator** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Everyone with `read` access can see it; cancelling needs `act`.
+Open **Orchestrator** in the dashboard for each plan's progress (for example "3/7 done"). The plan page shows the goal, the contract, each task's status, run and PR, what it waits for, and a timeline. It updates while you watch. Each PR shows as open, merged or closed, and when pending tasks wait for a PR to merge, a line above the task list links it and names those tasks. Everyone with `read` access can see it; cancelling needs `act`.
 
 From a terminal, `devintern worker plans` and `devintern worker plans show <id>` [read the same progress and open questions](dashboard.md#read-dashboard-data-from-the-command-line) without the dashboard.
 
@@ -69,7 +68,7 @@ Each MCP tool has a command under `devintern worker plans`. Add `--json` for one
 | --- | --- | --- |
 | `propose_plan` | `propose --file <plan.json>` | Store a draft. |
 | `enqueue_plan` | `enqueue <planId>` | Queue its tasks. |
-| `get_plan` | `show <planId>` | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. Over MCP the review text is shortened to fit in one tool result: `met` conformance items are only counted. Pass `task` with a localId to read one task in full; `show --json` always has the full plan. |
+| `get_plan` | `show <planId>` | The plan, its tasks with live status, results, PRs, and conformance verdicts, recent events, open questions, the final report once the plan ended, the supervisor's state (`supervisor.state`) and its instructions with replies. Over MCP the review text is shortened to fit in one tool result: `met` conformance items are only counted, and a draft's briefs are left out. Pass `task` with a localId to read one task in full; `show --json` always has the full plan. |
 | `list_plans` | (no subcommand) | Plans, newest first, optionally of one status (`draft`, `active`, `completed`, `cancelled`). |
 | `cancel_plan` | `cancel <planId> [--reason <text>]` | Withdraws pending tasks and leaves running ones alone; stop one with `cancel_task`. |
 | `pause_plan`, `resume_plan` | `pause <planId>`, `resume <planId>` | Stop and restart the supervisor (see below). |

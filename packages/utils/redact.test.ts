@@ -7,6 +7,7 @@ import {
   REDACTED_PRIVATE_KEY,
   redactPrivateKeyBlocks,
   redactText,
+  redactValue,
 } from "./src/redact.ts";
 
 describe("redactText", () => {
@@ -62,6 +63,39 @@ describe("redactText", () => {
 
   test("masks tokens that end in - or _", () => {
     expect(redactText(`t glpat-${"a".repeat(19)}-`)).toBe(`t ${REDACTED}`);
+  });
+
+  test("masks license key assignments", () => {
+    // Not key-shaped, so only the assignment rule can mask it.
+    const value = "made-up-value";
+    expect(redactText(`LICENSE_KEY=${value} done`)).toBe(`LICENSE_KEY=${REDACTED} done`);
+    expect(redactText(`{"licenseKey":"${value}"}`)).toBe(`{"licenseKey":${REDACTED}}`);
+    expect(redactText(`licenseKey: ${value}`)).toBe(`licenseKey: ${REDACTED}`);
+    expect(redactText(`--license-key=${value}`)).toBe(`--license-key=${REDACTED}`);
+    expect(redactValue({ licenseKey: value })).toEqual({ licenseKey: REDACTED });
+  });
+
+  test.each(["CODE-A1B2-C3D4-E5F6-G7H8", "CODE-01234567-89AB-4CDE-8F01-23456789ABCD"])(
+    "masks the bare license key %s",
+    (key) => {
+      expect(redactText(`key ${key}, rejected`)).toBe(`key ${REDACTED}, rejected`);
+      expect(findCredentialShapes(key)).toEqual(["license key"]);
+    },
+  );
+
+  test.each([
+    "CODE-123 and CODE-1234: done",
+    "feature/CODE-1234-mask-license-keys",
+    "CODE-1234-FIX-LOGIN-PAGE",
+    "CODE-XXXX-XXXX-XXXX-XXXX",
+    "echo 'LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX' >> ~/.devintern/.env",
+    "CODE-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX",
+  ])("leaves %p unchanged", (text) => {
+    expect(redactText(text)).toBe(text);
+  });
+
+  test("masks a value that only starts with the license key placeholder", () => {
+    expect(redactText("LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX,real")).toBe(`LICENSE_KEY=${REDACTED}`);
   });
 
   test("every shared pattern is global", () => {

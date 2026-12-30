@@ -32,6 +32,11 @@ export type PlanTaskStatus = InjectedTask["status"] | "not_enqueued" | "pruned";
 export interface PlanTaskView {
   localId: string;
   title: string;
+  /**
+   * The task's own brief, only while the plan is a draft: that is what a person
+   * approves. Once enqueued, the queued task carries it.
+   */
+  brief?: string;
   repo: string;
   dependsOn: string[];
   dependencyMode?: string;
@@ -413,14 +418,15 @@ function assemblePlanView(
   };
   const planTasks = plans.tasks(plan.id);
   const tasks = markBlocked(
-    planTasks.map((task) =>
-      taskView(
+    planTasks.map((task) => ({
+      ...taskView(
         task,
         task.taskKey ? (queue?.getByTaskKey(task.taskKey) ?? null) : null,
         workspaceDir,
         optionsFor,
       ),
-    ),
+      ...(plan.status === "draft" ? { brief: task.brief } : {}),
+    })),
   );
   const events = plans.events(plan.id, eventLimit);
   const verdicts = latestVerdicts(plans.eventsOfKind(plan.id, CONFORMANCE_VERDICT_EVENT));

@@ -22,6 +22,7 @@ import {
   downloadAttachmentsFromContent,
   uploadAttachment,
 } from "./jira-attachments.ts";
+import type { AttachmentBudget } from "./attachment-download.ts";
 import type { JiraAttachment } from "./jira-attachments.ts";
 import type { JiraIssue, JiraIssueAttachment } from "../jira/types.ts";
 import {
@@ -414,15 +415,23 @@ export class JiraClient {
    *
    * @param issueKey - Issue key
    * @param outputDir - Target directory for downloads
+   * @param budget - Limits shared by the downloads of a run
    * @returns Map of JIRA content URL to local file path
    */
   async downloadIssueAttachments(
     issueKey: string,
     outputDir: string,
+    budget?: AttachmentBudget,
   ): Promise<Map<string, string>> {
     try {
       const attachments = await this.getIssueAttachments(issueKey);
-      return await downloadAttachmentList(this.connection, issueKey, attachments, outputDir);
+      return await downloadAttachmentList(
+        this.connection,
+        issueKey,
+        attachments,
+        outputDir,
+        budget,
+      );
     } catch (error) {
       if (this.verbose) {
         console.warn(`Failed to download attachments for ${issueKey}: ${error}`);
@@ -442,8 +451,15 @@ export class JiraClient {
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget?: AttachmentBudget,
   ): Promise<Map<string, string>> {
-    return downloadAttachmentsFromContent(this.connection, htmlContent, outputDir, existingMap);
+    return downloadAttachmentsFromContent(
+      this.connection,
+      htmlContent,
+      outputDir,
+      existingMap,
+      budget,
+    );
   }
 
   /**

@@ -2,7 +2,8 @@
  * Proves what `devintern worker` does for a signed-in user with no
  * `LICENSE_KEY`: paid entitlement and Worker Pilot verdicts from
  * `GET /api/license/check`, the 72-hour offline grace cache, and the refresh of
- * an expired Supabase session.
+ * an expired Supabase session, including servers that accept a request and
+ * never answer it.
  *
  * The fixture (fakes, preloads, stored session, leak checks) is
  * `helpers/signed-in-worker.ts`.
@@ -10,7 +11,12 @@
 
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { cliPath } from "../../helpers/fixture-workspace";
+import { join, relative, resolve } from "node:path";
+import { FixtureWorkspace, cliPath } from "../../helpers/fixture-workspace";
+import { AGENT_TEST_TIMEOUT_MS, checkedCommand } from "../../helpers/process";
+import type { RecordingProxy } from "../../helpers/recording-proxy";
+import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
+import { filesWithSecrets } from "../../helpers/secret-scan";
 import {
   PAID,
   checks,
@@ -25,12 +31,34 @@ import {
   withSignedInWorker,
 } from "../../helpers/signed-in-worker";
 import type { Session } from "../../helpers/signed-in-worker";
+import { releaseAll } from "../../helpers/tracker-forge-pr";
+import type { FakeLicenseServer } from "../../providers/fake-license";
+import { startFakeLicenseServer } from "../../providers/fake-license";
+import { FakeSupabaseAuth } from "../../providers/fake-supabase-auth";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
 
 const HOUR_MS = 60 * 60 * 1000;
 /** `ENTITLEMENT_TOTAL_ATTEMPTS` (packages/license-check/src/index.ts). */
 const TOTAL_ATTEMPTS = 3;
+
+/** `AUTOMATION_ACCESS_EXIT_CODE` (packages/code/src/lib/worker/usage-limit-protocol.ts). */
+const AUTOMATION_ACCESS_EXIT_CODE = 77;
+
+const SIGNED_IN_PRELOADS = [
+  "supabase-redirect-preload.cjs",
+  "license-api-redirect-preload.cjs",
+].map((name) => resolve(import.meta.dir, "../../helpers", name));
+
+interface SignedInRun {
+  run: FixtureWorkspace;
+  license: FakeLicenseServer;
+  auth: FakeSupabaseAuth;
+  sessionPath: string;
+  secrets: string[];
+}
+
+const TIMEOUT_PRELOAD = resolve(import.meta.dir, "../../helpers/request-timeout-preload.cjs");
 
 function readCache(cachePath: string): Record<string, unknown> {
   return JSON.parse(readFileSync(cachePath, "utf8")) as Record<string, unknown>;
@@ -245,4 +273,125 @@ cliTest(
       expect(auth.requests.every((request) => request.authorized)).toBe(true);
     }),
   90_000,
+);
+
+cliTest(
+  "when the license check never answers, the cached entitlement starts the worker and runs the task",
+  () =>
+    withSignedInWorker(async (context) => {
+      const { worker, license, session, cachePath } = context;
+      // Six stalled requests of 15 s each would take 90 s; each gets 2 s here.
+      worker.env.BUN_OPTIONS += ` --preload ${TIMEOUT_PRELOAD}`;
+      worker.env.E2E_REQUEST_TIMEOUT_MS = "2000";
+      license.answerCheck(session.accessToken, { kind: "stall" });
+      seedCache(cachePath);
+      const cached = ageCache(cachePath, 71);
+      await expectWorkerRunsTask(context, await enqueue(worker, "Stalled check task"));
+      expect(worker.logs).toContain(
+        "License server unreachable (Request to https://devintern.com timed out",
+      );
+      expect(worker.logs).toContain(
+        `Using cached entitlement from ${String(cached.checkedAt).slice(0, 10)}; `,
+      );
+      expect(readCache(cachePath)).toEqual(cached);
+      // Two checks (daemon, then task subprocess), each retried to the bound.
+      expect(checks(license)).toEqual([
+        ...Array.from({ length: TOTAL_ATTEMPTS }, (): [number, boolean] => [0, true]),
+        ...Array.from({ length: TOTAL_ATTEMPTS }, (): [number, boolean] => [0, false]),
+      ]);
+    }),
+  150_000,
+);
+
+/** One-shot task run by a signed-in user with no `LICENSE_KEY`, on the same fakes. */
+async function withSignedInTaskRun(body: (context: SignedInRun) => Promise<void>): Promise<void> {
+  const secrets: string[] = [];
+  let proxy: RecordingProxy | undefined;
+  let license: FakeLicenseServer | undefined;
+  let auth: FakeSupabaseAuth | undefined;
+  let run: FixtureWorkspace | undefined;
+  let failure: unknown;
+  try {
+    proxy = await startRecordingProxy();
+    license = await startFakeLicenseServer("e2e-unused-license-key");
+    auth = new FakeSupabaseAuth(newSession(secrets).accessToken);
+    run = new FixtureWorkspace();
+    const remote = join(run.root, "remote.git");
+    await checkedCommand(["git", "init", "--bare", remote], run.root, run.env);
+    await run.prepare(remote, "test-token", {});
+    delete run.env.DEVINTERN_SKIP_LICENSE_CHECK;
+    Object.assign(run.env, proxyEnvironment(proxy.url), {
+      E2E_SUPABASE_URL: auth.url,
+      E2E_DEVINTERN_URL: license.websiteUrl,
+    });
+    const sessionPath = join(
+      run.env.DEVINTERN_WORKSPACE_DIR,
+      "state",
+      "code",
+      ".auth-session.json",
+    );
+    await body({ run, license, auth, sessionPath, secrets });
+    expect(proxy.requests()).toEqual([]);
+    expect(license.requests().filter((request) => !request.wellFormed)).toEqual([]);
+  } catch (error) {
+    failure = error;
+  }
+  failure = await releaseAll(
+    [
+      ["fixture workspace", () => run?.dispose()],
+      ["fake license server", async () => await license?.close()],
+      ["fake Supabase auth", () => auth?.stop()],
+      ["recording proxy", async () => await proxy?.close()],
+    ],
+    failure,
+    secrets,
+  );
+  if (failure) throw failure;
+}
+
+cliTest(
+  "a token refresh that never answers ends the task run without signing the user out",
+  () =>
+    withSignedInTaskRun(async ({ run, license, auth, sessionPath, secrets }) => {
+      const expired = newSession(secrets, -60);
+      const rotated = newSession(secrets);
+      storeSession(sessionPath, expired, -60);
+      const stored = readFileSync(sessionPath, "utf8");
+      auth.allowRefresh({ from: expired.refreshToken, ...rotated });
+      auth.stallRefresh(true);
+      license.answerCheck(rotated.accessToken, PAID);
+      const bunArgs = SIGNED_IN_PRELOADS.flatMap((path) => ["--preload", path]);
+      // Booleans only, so a failure cannot print a token.
+      const leaks = (text: string) =>
+        secrets.some((s) => text.includes(s) || text.includes(encodeURIComponent(s)));
+
+      // supabase-js tries the refresh twice, 15 s each, so this takes over 30 s.
+      const result = await run.runTask({ bunArgs });
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(leaks(output)).toBe(false);
+      expect(result.exitCode, output).toBe(AUTOMATION_ACCESS_EXIT_CODE);
+      expect(result.stderr).toContain("Could not reach the sign-in server (Request to ");
+      expect(result.stderr).toContain("timed out after 15 seconds");
+      expect(output).not.toMatch(/not signed in|sign in again|devintern (worker )?login/i);
+      // The requests arrived, each with the stored refresh token.
+      const refreshes = () => auth.requests.filter((request) => request.path === "/auth/v1/token");
+      expect(refreshes().length).toBeGreaterThan(0);
+      expect(refreshes().every((request) => request.authorized)).toBe(true);
+      expect(readFileSync(sessionPath, "utf8") === stored).toBe(true);
+      expect(license.requests()).toEqual([]);
+      expect(run.agentInvocations()).toEqual([]);
+
+      auth.stallRefresh(false);
+      const recovered = await run.runTask({ bunArgs });
+      const recoveredOutput = `${recovered.stdout}\n${recovered.stderr}`;
+      expect(leaks(recoveredOutput)).toBe(false);
+      expect(recovered.exitCode, recoveredOutput).toBe(0);
+      expect(run.agentInvocations().map((invocation) => invocation.mode)).toEqual(["implement"]);
+      expect(await run.remoteSha(run.head)).toBeDefined();
+      const saved = JSON.parse(readFileSync(sessionPath, "utf8")) as Session;
+      expect(saved.accessToken === rotated.accessToken).toBe(true);
+      expect(saved.refreshToken === rotated.refreshToken).toBe(true);
+      expect(filesWithSecrets(run.root, secrets)).toEqual([relative(run.root, sessionPath)]);
+    }),
+  AGENT_TEST_TIMEOUT_MS,
 );

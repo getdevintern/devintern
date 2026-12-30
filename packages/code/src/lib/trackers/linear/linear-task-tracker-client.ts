@@ -8,9 +8,11 @@
  */
 
 import {
+  AttachmentBudget,
+  attachmentHttpError,
   fetchWithPinnedAuth,
+  fetchWithSignal,
   LinearClient,
-  uniqueAttachmentTarget,
 } from "@devintern/task-trackers";
 import type {
   LinearAgentActivityContent,
@@ -45,8 +47,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
+import { saveLinkedAttachment } from "../shared/save-attachments";
 import path from "path";
 
 /** URL pattern for Linear-hosted uploads embedded in issue/comment markdown. */
@@ -290,12 +291,16 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
 
   /** @returns Map of upload URL to local file path. */
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget: AttachmentBudget = new AttachmentBudget(),
+  ): Promise<Map<string, string>> {
     const issue = await this.requireIssue(taskKey);
     const result = new Map<string, string>();
 
     for (const attachment of issue.attachments) {
-      await this.downloadUpload(attachment.url, outputDir, attachment.title, result);
+      await this.downloadUpload(attachment.url, outputDir, attachment.title, result, budget);
     }
 
     return result;
@@ -305,12 +310,13 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget: AttachmentBudget = new AttachmentBudget(),
   ): Promise<Map<string, string>> {
     const result = existingMap ?? new Map<string, string>();
     const urls = htmlContent.match(LINEAR_UPLOAD_URL_REGEX) || [];
 
     for (const url of urls) {
-      await this.downloadUpload(url, outputDir, undefined, result);
+      await this.downloadUpload(url, outputDir, undefined, result, budget);
     }
 
     return result;
@@ -319,7 +325,8 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
   /**
    * Download a Linear-hosted upload. Linear's upload host requires the API
    * key in the Authorization header, which is never sent anywhere else.
-   * Non-uploads, URLs already downloaded, and failed downloads are skipped.
+   * Non-uploads, URLs already downloaded, and failed downloads are skipped;
+   * only a file over a limit is reported.
    *
    * @param title - Preferred file name; falls back to the URL's base name.
    * @param downloaded - Map of URL to local path; the saved file is added to it.
@@ -329,25 +336,20 @@ export class LinearTaskTrackerClient implements TaskTrackerClient {
     outputDir: string,
     title: string | undefined,
     downloaded: Map<string, string>,
+    budget: AttachmentBudget,
   ): Promise<void> {
-    if (!isLinearUploadUrl(url) || downloaded.has(url)) return;
-    const resolved = resolveAttachmentPath(outputDir, title, path.basename(new URL(url).pathname));
-    if (!resolved) return;
-    const { filePath } = uniqueAttachmentTarget(resolved, downloaded);
-    try {
+    if (!isLinearUploadUrl(url)) return;
+    const link = { url, names: [title, path.basename(new URL(url).pathname)] };
+    await saveLinkedAttachment(link, outputDir, downloaded, budget, async (signal) => {
       const response = await fetchWithPinnedAuth(
         url,
         { Authorization: await this.linearClient.authorizationHeader() },
         (hop) => isLinearUploadUrl(hop.href),
+        fetchWithSignal(signal),
       );
-      if (!response.ok) return;
-      const buffer = await response.arrayBuffer();
-      mkdirSync(outputDir, { recursive: true });
-      writeFileSync(filePath, Buffer.from(buffer));
-      downloaded.set(url, filePath);
-    } catch {
-      // Skip attachments that fail to download
-    }
+      if (!response.ok) throw attachmentHttpError(response);
+      return response;
+    });
   }
 
   // ------------------------------------------------------------------

@@ -1,4 +1,5 @@
 export { fetchWithRetry, isRetryableNetworkError } from "./fetch-retry.ts";
+export { fetchWithTimeout } from "./fetch-timeout.ts";
 export { findConfigDir, findEnvFile, findProjectRoot, resolveConfigDir } from "./find-env-file.ts";
 export {
   CREDENTIAL_PATTERNS,
