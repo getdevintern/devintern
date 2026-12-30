@@ -1,7 +1,8 @@
 /**
  * `devintern worker init --non-interactive --tracker github` against
  * `providers/fake-github-issues.ts`: the token probe and query dry run, the
- * rollback of rejected input, and `--create-label`. The token goes only
+ * rollback of rejected input, `--create-label`, and the switch from a
+ * `--tracker try` workspace. The token goes only
  * through a 0600 `--env-file`, the fixture PATH has no `gh`, and a recording
  * proxy catches any request that tries to leave the machine.
  */
@@ -20,6 +21,7 @@ import {
   withInitFixture,
   writeEnvFile,
 } from "../../helpers/worker-init-trackers";
+import { installFakeAgent } from "../../helpers/try-mode";
 import { FakeGitHubIssues } from "../../providers/fake-github-issues";
 
 const cliTest = test.skipIf(!existsSync(cliPath));
@@ -188,6 +190,74 @@ cliTest(
       expect(new Set(github.unexpectedRequests.map((r) => `${r.method} ${r.path}`))).toEqual(
         new Set([`GET ${labelsPath}/devintern`]),
       );
+    });
+  },
+  240_000,
+);
+
+cliTest(
+  "worker init --non-interactive: a try workspace switched to fake GitHub Issues without --task-query gets the GitHub default query",
+  async () => {
+    const github = new FakeGitHubIssues(["devintern"]);
+    await withInitFixture([github], async (fixture) => {
+      await installFakeAgent(fixture);
+      const tried = await fixture.run([
+        "worker",
+        "init",
+        "--non-interactive",
+        "--tracker",
+        "try",
+        "--repo-from-cwd",
+        "--json",
+      ]);
+      expect(tried.exitCode, tried.stdout).toBe(0);
+      expect(fixture.config().defaults).toMatchObject({
+        tracker: "markdown",
+        task_query: "status=todo",
+      });
+
+      github.publish(github.createIssue("Ready one", "Body.", ["devintern"]));
+      const envFile = useFake(fixture, github)(github.token);
+      const configHash = fixture.hash(fixture.configPath);
+
+      // Without --yes: refused, and the report shows the query --yes would write.
+      const refused = await initTracker(fixture, "github", envFile);
+      expectClean(refused, [github.token]);
+      expect(refused.exitCode, refused.stdout).toBe(1);
+      expect(parseReport(refused.stdout)).toMatchObject({
+        code: "workspace_exists",
+        taskQuery: DEFAULT_QUERY,
+        filesWritten: [],
+      });
+      expect(fixture.hash(fixture.configPath)).toBe(configHash);
+
+      const switched = await initTracker(fixture, "github", envFile, ["--yes"]);
+      expectClean(switched, [github.token]);
+      expect(switched.exitCode, switched.stdout).toBe(0);
+      const report = parseReport(switched.stdout);
+      expect(report).toMatchObject({
+        result: "success",
+        tracker: "github",
+        taskQuery: DEFAULT_QUERY,
+      });
+      expect(report.warnings).toContain(
+        `The saved query "status=todo" was for markdown; picking up tasks that match ${DEFAULT_QUERY}`,
+      );
+      expect(check(report, "query")).toMatchObject({
+        status: "pass",
+        message: "github ([defaults]): 1 task matches",
+      });
+      expect(check(report, "label")?.status).toBe("pass");
+      expect(fixture.config().defaults).toMatchObject({
+        tracker: "github",
+        task_query: DEFAULT_QUERY,
+      });
+
+      const again = await initTracker(fixture, "github", envFile, ["--yes"]);
+      expectClean(again, [github.token]);
+      expect(again.exitCode, again.stdout).toBe(0);
+      expect(parseReport(again.stdout)).toMatchObject({ result: "unchanged", filesWritten: [] });
+      expect(github.unexpectedRequests).toEqual([]);
     });
   },
   240_000,

@@ -293,4 +293,104 @@ describe("worker init --non-interactive default query", () => {
     expect(report.code).toBe("missing_input");
     expect(report.missing).toEqual(["--task-query"]);
   });
+
+  describe("switching an existing workspace to another tracker", () => {
+    const configPath = () => join(workspaceDir, "workspace.toml");
+    const saved = () => loadWorkspaceConfig(configPath()).defaults;
+    const LINEAR_ENV = { LINEAR_API_KEY: "lin_api_defaultQuerySecret0123456789" };
+
+    function seed(tracker: string, query: string, extra = ""): void {
+      mkdirSync(workspaceDir, { recursive: true });
+      writeFileSync(
+        configPath(),
+        `[defaults]\ntracker = "${tracker}"\ntask_query = "${query}"\n${extra}`,
+      );
+    }
+
+    test.each([
+      ["markdown", "status=todo", "github", GITHUB_ENV],
+      ["markdown", "status=todo", "linear", LINEAR_ENV],
+      ["markdown", "status=todo", "jira", JIRA_ENV],
+      ["github", "is:open label:ready", "linear", LINEAR_ENV],
+    ] as const)("%s (%s) to %s saves the new default", async (from, query, to, env) => {
+      seed(from, query);
+      const label = labelStub(true);
+      const deps = { processEnv: { ...env }, devinternLabelOps: label.factory };
+      const expected = defaultTaskQuery(to)!;
+
+      const report = await run({ tracker: to, yes: true }, deps);
+      expect(report.error).toBeUndefined();
+      expect(report.result).toBe("success");
+      expect(report.taskQuery).toBe(expected);
+      expect(saved()).toMatchObject({ tracker: to, taskQuery: expected });
+      expect(report.warnings).toContain(
+        `The saved query "${query}" was for ${from}; picking up tasks that match ${expected}`,
+      );
+      expect(label.calls.exists).toBe(to === "github" ? 1 : 0);
+
+      const before = readFileSync(configPath(), "utf8");
+      const again = await run({ tracker: to, yes: true }, deps);
+      expect(again.result).toBe("unchanged");
+      expect(again.warnings.join("\n")).not.toContain("The saved query");
+      expect(readFileSync(configPath(), "utf8")).toBe(before);
+    });
+
+    test("asana has no default: --task-query is missing and nothing is written", async () => {
+      seed("markdown", "status=todo");
+      const before = readFileSync(configPath(), "utf8");
+      const report = await run(
+        { tracker: "asana", yes: true },
+        { processEnv: { ASANA_API_TOKEN: "x".repeat(20) } },
+      );
+      expect(report.code).toBe("missing_input");
+      expect(report.missing).toEqual(["--task-query"]);
+      expect(readFileSync(configPath(), "utf8")).toBe(before);
+    });
+
+    test("an explicit --task-query wins, without a warning or label check", async () => {
+      seed("markdown", "status=todo");
+      const report = await run({
+        tracker: "github",
+        taskQuery: "is:open assignee:@me",
+        yes: true,
+      });
+      expect(report.result).toBe("success");
+      expect(saved()).toMatchObject({ tracker: "github", taskQuery: "is:open assignee:@me" });
+      expect(report.warnings.join("\n")).not.toContain("The saved query");
+      expect(report.checks.some((check) => check.name === "label")).toBe(false);
+    });
+
+    test("trackers that share a default do not warn about replacing it", async () => {
+      seed("gitlab", "is:open label:devintern");
+      const report = await run({ tracker: "github", yes: true });
+      expect(report.result).toBe("success");
+      expect(saved()).toMatchObject({ tracker: "github", taskQuery: "is:open label:devintern" });
+      expect(report.warnings.join("\n")).not.toContain("The saved query");
+    });
+
+    test("without --yes it is refused and shows the query --yes would write", async () => {
+      seed("markdown", "status=todo");
+      const before = readFileSync(configPath(), "utf8");
+      const report = await run({ tracker: "github" });
+      expect(report.code).toBe("workspace_exists");
+      expect(report.taskQuery).toBe("is:open label:devintern");
+      expect(report.filesWritten).toEqual([]);
+      expect(readFileSync(configPath(), "utf8")).toBe(before);
+    });
+
+    test("[[teams]] queries are not touched", async () => {
+      const team =
+        '\n[[teams]]\nname = "docs"\ntracker = "markdown"\ntask_query = "status=ready"\n';
+      seed("markdown", "status=todo", team);
+      writeFileSync(
+        join(workspaceDir, ".env"),
+        `MARKDOWN_TASKS_DIR=${join(root, "tasks")}
+`,
+      );
+      const report = await run({ tracker: "github", yes: true });
+      expect(report.result).toBe("success");
+      expect(saved().taskQuery).toBe("is:open label:devintern");
+      expect(readFileSync(configPath(), "utf8")).toContain(team);
+    });
+  });
 });
