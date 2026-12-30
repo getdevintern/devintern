@@ -42,6 +42,10 @@ export class InvalidRunOptionsError extends Error {
 
 /** MCP server names become CLI config keys (`mcp__<name>__*`, `mcp_servers.<name>`). */
 const MCP_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
+/** MCP tool names (`allowedTools` entries): the spec's letters, digits, `_`, `-`, `.`. */
+const MCP_TOOL_NAME = /^[A-Za-z0-9_.-]+$/;
+/** Server env keys. */
+const MCP_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * MCP server `env` values may hold tokens. Only a harness that reads injected
@@ -52,7 +56,7 @@ function assertMcpEnvStaysOffCommandLine(
   harness: AgentHarness,
   servers: NonNullable<AgentRunOptions["mcpServers"]>,
 ): void {
-  if (harness.renderMcpConfigFile) {
+  if (harness.renderMcpConfigFile || harness.mcpEnvViaProcessEnv) {
     return;
   }
   for (const [name, server] of Object.entries(servers)) {
@@ -60,6 +64,34 @@ function assertMcpEnvStaysOffCommandLine(
       throw new InvalidRunOptionsError(
         `${harness.displayName} would pass MCP server "${name}" env values on the command line; ` +
           `omit env for this harness.`,
+      );
+    }
+  }
+}
+
+/** Validate env keys and tool allow-lists of injected servers; fails closed. */
+function assertMcpServerDetails(
+  harness: AgentHarness,
+  servers: NonNullable<AgentRunOptions["mcpServers"]>,
+): void {
+  for (const [name, server] of Object.entries(servers)) {
+    for (const key of Object.keys(server.env ?? {})) {
+      if (!MCP_ENV_NAME.test(key)) {
+        throw new InvalidRunOptionsError(`Invalid env name "${key}" for MCP server "${name}".`);
+      }
+    }
+    const tools = server.allowedTools;
+    if (tools === undefined || tools === "all") {
+      continue;
+    }
+    if (tools.length === 0 || tools.some((tool) => !MCP_TOOL_NAME.test(tool))) {
+      throw new InvalidRunOptionsError(
+        `MCP server "${name}" allowedTools must be "all" or a non-empty list of tool names.`,
+      );
+    }
+    if (harness.supportsMcpToolAllowList !== true) {
+      throw new InvalidRunOptionsError(
+        `${harness.displayName} cannot enforce a tool allow-list for MCP server "${name}".`,
       );
     }
   }
@@ -103,6 +135,7 @@ export function assertRunFeaturesSupported(harness: AgentHarness, options: Agent
         );
       }
     }
+    assertMcpServerDetails(harness, options.mcpServers);
     assertMcpEnvStaysOffCommandLine(harness, options.mcpServers);
   }
 }
