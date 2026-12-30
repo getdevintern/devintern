@@ -348,6 +348,22 @@ Priority numbers are the global ranking from the
 
 - Priority 5: GitHub worker parity: ~~review polling~~, ~~CI repair~~, ~~conflict resolution~~, ~~mention~~.
 
+### GitHub: a PR's own Jest failure is repaired while the base branch is red (`e2e-code-host-github-ci-own-jest-failure-red-base`)
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-own-failure.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `ci_failure_fix = true` against `providers/fake-github-base-ci.ts`. The base tip and two agent PRs fail the job `verify` with a modeled Jest log. A PR with the base's failure plus one more failing test, or with a different failing test, gets one CI-repair run and a pushed fix while the base is still red. A PR with only the base's failure (other duration, line position and passed count) gets one "also fails on the base branch" line, no repair and no push.
+- Missing: Real GitHub is not exercised. The logs are modeled, so drift in Jest or GitHub Actions output is not detected. Not covered: verbose (`✕`) output, a crashed suite, and several failed jobs.
+- Last reviewed: 2026-12-30
+
+### GitHub: a PR's own Go failure is repaired while the base branch is red (`e2e-code-host-github-ci-own-go-failure-red-base`)
+
+- Surface: External dependency: source control
+- Status: `default`
+- Evidence: `tests/local/worker-github-ci-own-failure.test.ts` (`bun run --filter @devintern/e2e test`), a real `devintern worker` with `ci_failure_fix = true` against `providers/fake-github-base-ci.ts`. The base tip and two agent PRs fail the job `verify` with a modeled `go test` log. A PR with the base's failure plus one more failing test, or with a different failing test, gets one CI-repair run and a pushed fix while the base is still red. A PR with only the base's failure (other duration, line position and passed count) gets one "also fails on the base branch" line, no repair and no push.
+- Missing: Real GitHub is not exercised. The logs are modeled, so drift in Go or GitHub Actions output is not detected. Not covered: compile errors, `gotestsum`, subtests, panics, and several failed jobs.
+- Last reviewed: 2026-12-30
+
 ## Test notes
 
 ### `tests/local/worker-github-ci-explanation.test.ts` (default offline suite)
@@ -464,3 +480,9 @@ Run: `bun run --filter @getdevintern/code build`, then `bun test tests/local/wor
 Same worker wiring as `worker-github-conflict.test.ts`, through `helpers/github-conflict-failure.ts`. Five tests prove: an agent that leaves the conflict, stages the file with its markers, or crashes after staging a resolution, changes nothing on the PR but a comment (three tests); the retry backoff, the attempt budget and the fresh start on a new commit; and the wait while mergeability is `unknown`. `E2E_AGENT_CONFLICT_OUTCOME_FILE` names a file (`unresolved`, `staged-markers` or `fail`; missing resolves) that `helpers/fake-agent.ts` reads on each conflict turn, so a test can change the agent of a running worker. `helpers/shifted-clock-preload.cjs` moves only the daemon's clock, and holds it inside the backoff while polls are counted, so a slow machine cannot let the backoff run out. A `post-receive` hook in the bare remote logs every accepted push. Every test also asserts no unknown route, no other egress (refusing proxy), and no token in the worker log, in posted bodies or on disk.
 
 Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-github-conflict-failure.test.ts` from `packages/e2e` (about 1 minute). Prerequisites: none beyond the built CLI and Git 2.38+; the file skips when `packages/code/dist/index.js` is missing.
+
+### `tests/local/worker-github-ci-own-failure.test.ts` (default offline suite)
+
+Four cases, Jest and `go test` times two kinds of own failure. Each opens two agent PRs, makes the base tip fail, and asserts that only the PR with a failure of its own is repaired while the other is held over further CI polls. The "different failing test" cases have the same failed totals and failing file or package as the base, so only the test name tells the logs apart. The logs are written in the test, modeled on Jest, Go and GitHub Actions output; they cannot detect drift in those formats.
+
+Run: `bun run --filter @getdevintern/code build`, then `bun test --timeout 30000 tests/local/worker-github-ci-own-failure.test.ts` from `packages/e2e` (about 40 s). Prerequisites: none beyond the built CLI; no credentials or network. The tests skip when `packages/code/dist/index.js` is missing.
