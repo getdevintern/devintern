@@ -16,6 +16,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@devintern/utils": "workspace:*",
     "@supabase/supabase-js": "^2.119.2"
   },
   "devDependencies": {

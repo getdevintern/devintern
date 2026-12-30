@@ -71,6 +71,24 @@ describe("validatePolarLicenseKey", () => {
     await expect(validatePolarLicenseKey("missing-key")).resolves.toEqual({ valid: false });
   });
 
+  test.each([
+    ["never answers", () => new Promise<Response>(() => {})],
+    [
+      "stalls in the body",
+      () => new Response(new ReadableStream({ start: (s) => s.enqueue("{") })),
+    ],
+  ])("fails quickly when the server %s", async (_name, answer) => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: answer });
+    globalThis.fetch = ((_input, init) => originalFetch(server.url, init)) as typeof fetch;
+    try {
+      await expect(validatePolarLicenseKey("license-key", { timeoutMs: 100 })).rejects.toThrow(
+        "Polar license validation timed out after 0.1 seconds",
+      );
+    } finally {
+      await server.stop(true);
+    }
+  });
+
   test("surfaces Polar infrastructure failures", async () => {
     globalThis.fetch = (async () => new Response(null, { status: 503 })) as typeof fetch;
 
