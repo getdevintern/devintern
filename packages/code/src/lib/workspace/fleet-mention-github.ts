@@ -1,7 +1,7 @@
 /**
- * GitHub read adapters for the feeds wired in `fleet-event-acquirers.ts`: the
- * review poller's review list, the mention sweep's reviews feed and the relay
- * mention handlers.
+ * GitHub read adapters for the feeds wired in `fleet-github-follow-ups.ts` and
+ * `fleet-relay-acquirers.ts`: the review poller's review list, the mention
+ * sweep's reviews feed and the relay mention handlers.
  */
 import type { ReviewFeedGitHub } from "../acquirers/mention-sweep";
 import type { GitHubReviewsClient } from "../code-host/github/reviews";
