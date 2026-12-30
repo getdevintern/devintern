@@ -83,6 +83,10 @@ export interface ActionJob {
   name: string;
   status: string;
   conclusion: string | null;
+  /** 0 or null when no runner took the job; undefined when GitHub sent no readable value. */
+  runner_id?: number | null;
+  /** Absent or empty when no step ran. */
+  steps?: unknown[] | null;
 }
 
 export interface WorkflowRunSummary {

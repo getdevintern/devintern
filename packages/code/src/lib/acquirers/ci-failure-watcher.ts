@@ -28,6 +28,8 @@
  *   re-run (no permission, no Actions run) the PR goes to a person at once.
  * - A failure the base branch has too is not the PR's to repair: the PR waits
  *   for the base and then gets it merged in (see `ci-base-hold.ts`).
+ * - Jobs that GitHub never started (a failed payment, a spending limit) are
+ *   reported once per commit and never repaired (see `ci-unstarted-jobs.ts`).
  * - Consecutive failed autofix attempts per PR are capped (`CI_FIX_MAX_
  *   ATTEMPTS`, default 3). On exhaustion the watcher posts an escalation
  *   comment and stops retrying until the head moves again (a human push) —
@@ -53,6 +55,7 @@ import { CiRetryBudget } from "./ci-retry-budget";
 import { buildCiFeedback } from "./ci-feedback";
 import type { CiFixResult } from "./ci-fix-cli";
 import { CiBaseHold } from "./ci-base-hold";
+import { CiUnstartedJobs } from "./ci-unstarted-jobs";
 import type { CiFailureWatcherAcquirerOptions } from "./ci-watcher-options";
 import { postCiEscalation } from "./ci-escalation";
 import { parseSnapshot } from "./ci-snapshot";
@@ -123,6 +126,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
   private budget: CiRetryBudget;
   private rerun: CiRerun;
   private readonly baseHold: CiBaseHold;
+  private readonly unstartedJobs: CiUnstartedJobs;
   private readonly admissionHold: AdmissionHoldNotice;
 
   constructor(options: CiFailureWatcherAcquirerOptions) {
@@ -141,6 +145,13 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       describe: (repo, prNumber) => this.describe(repo, prNumber),
       now: () => this.now(),
       canMergeBase: options.canMergeBase,
+    });
+    this.unstartedJobs = new CiUnstartedJobs({
+      label: this.name,
+      source: this.source,
+      provider: options.provider,
+      queue: options.queue,
+      describe: (repo, prNumber) => this.describe(repo, prNumber),
     });
     this.admissionHold = new AdmissionHoldNotice(options.admissionsBlocked, {
       held:
@@ -221,6 +232,7 @@ export class CiFailureWatcherAcquirer implements Acquirer {
     const watchedKeys = new Set(watchedPrs.map((pr) => this.prKey(pr.repo, pr.prNumber)));
     this.greenBackoff.retain(watchedKeys);
     this.baseHold.retain(watchedKeys);
+    this.unstartedJobs.retain(watchedKeys);
     this.authFailures.forgetUnwatched(new Set(watchedPrs.map((pr) => pr.repo)));
   }
 
@@ -357,6 +369,15 @@ export class CiFailureWatcherAcquirer implements Acquirer {
       // reached the provider. It must not be repeated; hand the PR over.
       if (state.rerunSha && !state.rerunAccepted) {
         await this.escalateToHuman(params, state);
+      }
+      return "active";
+    }
+
+    if (await this.unstartedJobs.settles(params)) {
+      // The new attempt proves that a re-run request cut off by a restart got through.
+      if (fresh.some((failure) => failedOnRerun(failure, headSha, state))) {
+        state.rerunAccepted = true;
+        workerState.setCiFixState(repo, prNumber, state);
       }
       return "active";
     }
