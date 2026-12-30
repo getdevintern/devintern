@@ -116,6 +116,47 @@ test("mute explains what gets hidden and only posts after confirming", async () 
   expect(page.body.querySelector('[data-slot="mute-dialog"]')).toBeNull();
 });
 
+async function muteDialogText(title: string): Promise<string> {
+  await page.click(page.button(`Mute this group: ${title}`));
+  return page.body.querySelector('[data-slot="mute-dialog"]')?.textContent ?? "";
+}
+
+test("muting a daily PR row says it covers the repository on every day", async () => {
+  const daily = { ...withLinks(2), groupKey: "pr_auto_merged:acme/web:2026-11-25" };
+  await renderActivity([{ ...daily, kind: "pr_auto_merged" }]);
+  const text = await muteDialogText(daily.title);
+  expect(text).toContain("This mutes PRs auto-merged in acme/web on every day.");
+  expect(text).not.toContain("same cause");
+});
+
+test("muting a delegated-work row says only that row is hidden", async () => {
+  await renderActivity([WORK_SPAWNED]);
+  const text = await muteDialogText(WORK_SPAWNED.title);
+  expect(text).toContain(`This hides only “${WORK_SPAWNED.title}”.`);
+  expect(text).not.toContain("Future notifications");
+});
+
+test("Muted groups words a daily series and keeps other keys", async () => {
+  await page.close();
+  const keys = ["pr_opened:acme/web", "pr_opened:acme/web:2026-11-24", "escalated:sentry:checkout"];
+  page = new NotificationHarness([], keys);
+  await renderInbox();
+  const items = [...page.body.querySelectorAll('ul[aria-label="Muted groups"] li')];
+  expect(items.map((item) => item.firstElementChild?.textContent)).toEqual([
+    "PRs opened in acme/web",
+    "pr_opened:acme/web:2026-11-24",
+    "escalated:sentry:checkout",
+  ]);
+  await page.click(page.button("Unmute PRs opened in acme/web"));
+  expect(page.writes()).toEqual([
+    {
+      url: "/api/notifications/unmute",
+      method: "POST",
+      body: { groupKey: "pr_opened:acme/web" },
+    },
+  ]);
+});
+
 test("work_spawned rows expand into the run's spawned work with live status", async () => {
   await renderInbox();
   await page.click(page.button("Activity"));
@@ -136,7 +177,7 @@ function withLinks(count: number) {
     label: `acme/web#${index + 1}`,
     url: `https://github.com/acme/web/pull/${index + 1}`,
   }));
-  return { ...PR_OPENED, count, title: `Opened ${count} PRs in acme/web today`, links };
+  return { ...PR_OPENED, count, title: `Opened ${count} PRs in acme/web on Nov 25`, links };
 }
 
 async function renderActivity(rows: ConstructorParameters<typeof NotificationHarness>[0]) {

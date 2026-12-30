@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import { AutomationStateStore } from "../src/lib/automation/state";
+import { dayLabel } from "../src/lib/notifications/daily-groups";
 import { notifySourceHealth, UNREADABLE_THRESHOLD } from "../src/lib/notifications/event-rules";
 import { normalizeCause, runSubject } from "../src/lib/notifications/run-rules";
 import { listNotifications } from "../src/lib/notifications/store";
@@ -795,7 +796,7 @@ describe("pr_opened / pr_auto_merged", () => {
       const web = rows.find((row) => row.repo === "acme/web")!;
       expect(web).toMatchObject({
         count: 2,
-        title: "Opened 2 PRs in acme/web today",
+        title: `Opened 2 PRs in acme/web on ${dayLabel(web.groupKey.slice(-10))}`,
         severity: "normal",
       });
       expect(web.links.map((link) => link.url)).toEqual([
@@ -824,7 +825,7 @@ describe("pr_opened / pr_auto_merged", () => {
     expect(open("pr_opened")[0]).toMatchObject({
       count: 2,
       runId: 77,
-      title: "Opened 2 PRs in acme/web today",
+      title: expect.stringMatching(/^Opened 2 PRs in acme\/web on [A-Z][a-z]{2} \d{1,2}$/),
     });
   });
 
@@ -842,7 +843,11 @@ describe("pr_opened / pr_auto_merged", () => {
       );
     }
     const [notification] = open("pr_auto_merged");
-    expect(notification).toMatchObject({ count: 2, title: "Auto-merged 2 PRs in acme/web today" });
+    const day = dayLabel(notification.groupKey.slice(-10));
+    expect(notification).toMatchObject({
+      count: 2,
+      title: `Auto-merged 2 PRs in acme/web on ${day}`,
+    });
   });
 });
 

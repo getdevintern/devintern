@@ -168,7 +168,7 @@ export class NotificationHarness {
   private readonly realFetch = globalThis.fetch;
   private readonly savedGlobals = new Map<string, unknown>();
 
-  constructor(rows: NotificationRecord[] = ALL_ROWS) {
+  constructor(rows: NotificationRecord[] = ALL_ROWS, mutedKeys: string[] = []) {
     this.rows = rows;
     this.window = new Window({ url: "http://localhost:4400/" });
     globalThis.document = this.window.document as unknown as Document;
@@ -191,6 +191,11 @@ export class NotificationHarness {
       this.calls.push({ url, method, ...(body !== undefined ? { body } : {}) });
       if (method !== "GET") return Response.json({ ok: true });
       if (url === "/api/runs/41") return Response.json(SPAWNED_DETAIL);
+      if (url === "/api/notifications/mutes") {
+        return Response.json({
+          mutes: mutedKeys.map((groupKey) => ({ groupKey, mutedAt: NOW })),
+        });
+      }
       const answer = answerDemoNotifications(this.rows, url);
       return answer ? Response.json(answer) : Response.json({ error: "nope" }, { status: 404 });
     }) as unknown as typeof fetch;

@@ -22,9 +22,11 @@ import { usePoll } from "@/lib/api";
 import {
   INBOX_TAB_LABELS,
   INBOX_TABS,
+  dailyRowSeriesLabel,
   inboxQuery,
   markAllNotificationsRead,
   muteNotificationGroup,
+  mutedSeriesLabel,
   NOTIFICATION_MUTES_URL,
   NOTIFICATIONS_CHANGED_EVENT,
   notificationsUrl,
@@ -118,6 +120,18 @@ function InboxTabList({ tab }: { tab: InboxTab }) {
   );
 }
 
+/** What muting this row hides, which depends on how its group is keyed. */
+function muteExplanation(target: NotificationRecord): string {
+  const series = dailyRowSeriesLabel(target.groupKey);
+  if (series) {
+    return `This mutes ${series} on every day. Rows from other days and later days are hidden from the bell, the inbox, and the overview, and are not sent to your notification channels.`;
+  }
+  if (target.kind === "work_spawned") {
+    return `This hides only “${target.title}”. It belongs to one run, so notifications from other runs still show.`;
+  }
+  return `Future notifications from the same cause as “${target.title}” will be hidden from the bell, the inbox, and the overview. Notifications already in this group are hidden too.`;
+}
+
 /** Confirm before muting: say what will be hidden from now on. */
 function MuteDialog({
   target,
@@ -150,10 +164,9 @@ function MuteDialog({
       <DialogContent data-slot="mute-dialog">
         <DialogHeader>
           <DialogTitle>Mute this group?</DialogTitle>
-          <DialogDescription>
-            Future notifications from the same cause as “{target?.title}” will be hidden from the
-            bell, the inbox, and the overview. Notifications already in this group are hidden too.
-            You can unmute it later under “Muted groups” at the bottom of the inbox.
+          <DialogDescription className="wrap-anywhere">
+            {target ? muteExplanation(target) : null} You can unmute it later under “Muted groups”
+            at the bottom of the inbox.
           </DialogDescription>
         </DialogHeader>
         {error ? (
@@ -180,7 +193,7 @@ function MuteDialog({
   );
 }
 
-/** Muted group keys with an Unmute action, collapsed by default. */
+/** Muted groups (a daily series in words, else the key) with an Unmute action, collapsed by default. */
 function MutedGroups({ actionsEnabled }: { actionsEnabled: boolean }) {
   const { data } = usePoll<NotificationMutesResponse>(NOTIFICATION_MUTES_URL, 30_000, {
     refreshOn: NOTIFICATIONS_CHANGED_EVENT,
@@ -195,28 +208,35 @@ function MutedGroups({ actionsEnabled }: { actionsEnabled: boolean }) {
         Muted groups ({mutes.length})
       </summary>
       <ul className="mt-3 grid gap-2" aria-label="Muted groups">
-        {mutes.map((mute) => (
-          <li key={mute.groupKey} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <code className="font-mono break-all text-foreground">{mute.groupKey}</code>
-            <span className="text-subtle-foreground">muted {formatTime(mute.mutedAt)}</span>
-            {actionsEnabled ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-label={`Unmute ${mute.groupKey}`}
-                disabled={!act.allowed}
-                title={act.hint}
-                onClick={() =>
-                  void unmuteNotificationGroup(mute.groupKey).then((result) =>
-                    setError(result.ok ? null : result.error),
-                  )
-                }
-              >
-                Unmute
-              </Button>
-            ) : null}
-          </li>
-        ))}
+        {mutes.map((mute) => {
+          const series = mutedSeriesLabel(mute.groupKey);
+          return (
+            <li key={mute.groupKey} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {series ? (
+                <span className="wrap-anywhere text-foreground">{series}</span>
+              ) : (
+                <code className="font-mono break-all text-foreground">{mute.groupKey}</code>
+              )}
+              <span className="text-subtle-foreground">muted {formatTime(mute.mutedAt)}</span>
+              {actionsEnabled ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={`Unmute ${series ?? mute.groupKey}`}
+                  disabled={!act.allowed}
+                  title={act.hint}
+                  onClick={() =>
+                    void unmuteNotificationGroup(mute.groupKey).then((result) =>
+                      setError(result.ok ? null : result.error),
+                    )
+                  }
+                >
+                  Unmute
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
       {error ? (
         <p role="alert" className="mt-2 text-danger">

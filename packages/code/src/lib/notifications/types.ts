@@ -77,8 +77,8 @@ export interface NotificationInput {
   body?: string;
   links?: NotificationLink[];
   /**
-   * Title for a grouped row given its new count (e.g. "3 PRs opened in
-   * owner/repo today"); `title` is used when omitted.
+   * Title for a grouped row given its new count (e.g. "Opened 3 PRs in
+   * owner/repo on Dec 30"); `title` is used when omitted.
    */
   groupTitle?: (count: number) => string;
   /** Keep the open row's links and append these (deduplicated) instead of replacing them. */
