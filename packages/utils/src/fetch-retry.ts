@@ -1,3 +1,5 @@
+import { fetchWithTimeout } from "./fetch-timeout.ts";
+
 const RETRYABLE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
 
 function sleep(ms: number): Promise<void> {
@@ -73,7 +75,9 @@ function backoffMs(attempt: number, baseDelay: number, maxDelay: number, jitter:
  * @param options - Fetch options (method, headers, body, etc.)
  * @param retryOptions - Retry configuration; `fetchImpl` replaces the global
  *   `fetch` (tests/proxies). `shouldRetry` is asked right before each repeat of
- *   the request; `false` returns the last response or throws the last error
+ *   the request; `false` returns the last response or throws the last error.
+ *   `attemptTimeoutMs` (off by default) limits each attempt on its own,
+ *   including reading its response body, and a timed-out attempt is retried
  * @returns The fetch Response object
  */
 export async function fetchWithRetry(
@@ -87,6 +91,7 @@ export async function fetchWithRetry(
     verbose?: boolean;
     fetchImpl?: typeof fetch;
     shouldRetry?: () => boolean;
+    attemptTimeoutMs?: number;
   } = {},
 ): Promise<Response> {
   const {
@@ -97,14 +102,19 @@ export async function fetchWithRetry(
     verbose = false,
     fetchImpl = fetch,
     shouldRetry = () => true,
+    attemptTimeoutMs,
   } = retryOptions;
+  const send = () =>
+    attemptTimeoutMs === undefined
+      ? fetchImpl(url, options)
+      : fetchWithTimeout(url, options, attemptTimeoutMs, fetchImpl);
 
   let lastError: Error | null = null;
   let failedAttempts = 0;
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
     try {
-      const response = await fetchImpl(url, options);
+      const response = await send();
 
       if (RETRYABLE_STATUS_CODES.has(response.status)) {
         failedAttempts++;

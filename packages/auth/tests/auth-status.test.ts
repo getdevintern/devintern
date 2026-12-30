@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,14 +9,22 @@ import type { SupabaseAuthConfig } from "../src/types";
 const USER = { id: "user-1", aud: "authenticated", email: "test@example.invalid" };
 
 /** What the fake auth server answers per endpoint; `null` means success. */
-let tokenFailure: (() => Response) | null = null;
-let userFailure: (() => Response) | null = null;
+let tokenFailure: (() => Response | Promise<Response>) | null = null;
+let userFailure: (() => Response | Promise<Response>) | null = null;
 let server: ReturnType<typeof Bun.serve>;
 let dir: string;
 let config: SupabaseAuthConfig;
 
 const serverError = () => Response.json({ msg: "upstream down" }, { status: 503 });
 const gatewayPage = () => new Response("<html>bad gateway</html>", { status: 502 });
+/** Accepts the request and never answers. */
+const silent = () => new Promise<Response>(() => {});
+/** Sends a refusal's status and headers, then never finishes the body. */
+const stalledRefusal = () =>
+  new Response(
+    new ReadableStream({ start: (stream) => stream.enqueue(new TextEncoder().encode("{")) }),
+    { status: 401, headers: { "content-type": "application/json" } },
+  );
 const invalidGrant = () =>
   Response.json({ error: "invalid_grant", error_description: "Invalid" }, { status: 400 });
 
@@ -116,6 +124,36 @@ describe("getAuthStatus", () => {
     // Nothing listens on port 1.
     const status = await getAuthStatus({ ...config, url: "http://127.0.0.1:1" });
     expect(status.status).toBe("unavailable");
+  });
+
+  test.each([
+    ["never answers", silent],
+    ["stalls while refusing", stalledRefusal],
+  ])("a user lookup is unavailable when the server %s", async (_name, failure) => {
+    writeSession(3600);
+    const stored = readFileSync(config.sessionFilePath, "utf8");
+    userFailure = failure;
+
+    expect(await getAuthStatus({ ...config, requestTimeoutMs: 100 })).toEqual({
+      status: "unavailable",
+      reason: `Request to ${config.url} timed out after 0.1 seconds`,
+    });
+    expect(readFileSync(config.sessionFilePath, "utf8")).toBe(stored);
+  });
+
+  test.each([
+    ["never answers", silent],
+    ["stalls while refusing", stalledRefusal],
+  ])("a refresh is unavailable when the server %s, and frees the lock", async (_name, failure) => {
+    writeSession(-60);
+    const stored = readFileSync(config.sessionFilePath, "utf8");
+    tokenFailure = failure;
+
+    const status = await getAuthStatus({ ...config, requestTimeoutMs: 100 });
+
+    expect(status.status).toBe("unavailable");
+    expect(readFileSync(config.sessionFilePath, "utf8")).toBe(stored);
+    expect(existsSync(`${config.sessionFilePath}.lock`)).toBe(false);
   });
 
   test("a rejected refresh token is signed out", async () => {

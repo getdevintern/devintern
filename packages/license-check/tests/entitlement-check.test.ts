@@ -22,10 +22,7 @@ let authUnavailable: string | undefined;
 /** Tokens the license check asked to have replaced. */
 let rejectedTokens: string[] = [];
 
-const getAuthenticatedUser = async (
-  _config: unknown,
-  options?: { rejectedAccessToken?: string },
-) => {
+const currentUser = (options?: { rejectedAccessToken?: string }) => {
   if (options?.rejectedAccessToken) rejectedTokens.push(options.rejectedAccessToken);
   return authenticated && !authUnavailable
     ? {
@@ -38,10 +35,9 @@ const getAuthenticatedUser = async (
 };
 
 mock.module("@devintern/auth", () => ({
-  getAuthenticatedUser,
-  getAuthStatus: async (config: unknown) => {
+  getAuthStatus: async (_config: unknown, options?: { rejectedAccessToken?: string }) => {
     if (authUnavailable) return { status: "unavailable", reason: authUnavailable };
-    const user = await getAuthenticatedUser(config);
+    const user = currentUser(options);
     return user ? { status: "signed-in", user } : { status: "signed-out" };
   },
 }));

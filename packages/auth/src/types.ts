@@ -8,6 +8,8 @@ export interface SupabaseAuthConfig {
   url: string;
   publishableKey: string;
   sessionFilePath: string;
+  /** Time limit for one auth server request in ms (defaults to 15 seconds). */
+  requestTimeoutMs?: number;
 }
 
 export interface AuthenticatedUser {
