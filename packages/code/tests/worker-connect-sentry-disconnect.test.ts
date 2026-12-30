@@ -283,9 +283,51 @@ describe("connect sentry --disconnect", () => {
       code: "not_signed_in",
       nextSteps: [{ id: "sign-in" }],
     });
+    const { message } = jsonDoc().nextSteps[0];
+    expect(message).toMatch(
+      /^Sign in first, then run `devintern worker connect sentry --disconnect --json --workspace \S+`\. /,
+    );
+    expect(message).not.toContain("connect again");
     expect(text()).toContain("Nothing was removed");
     expect(orgs()).toEqual(["acme"]);
     expect(requests).toEqual([]);
+  });
+
+  test("the sign-in step repeats --org and --workspace", async () => {
+    await save("acme");
+    const getAccessToken = async () => {
+      throw new Error("Not authenticated.");
+    };
+    expect(await disconnect(["--org", "acme", "--json"], { getAccessToken })).toBe(2);
+    const command = `devintern worker connect sentry --disconnect --org acme --json --workspace ${configPath()}`;
+    expect(jsonDoc().nextSteps[0].message).toContain(`then run \`${command}\`.`);
+    expect(text()).toContain(`then \`${command}\`.`);
+  });
+
+  test("the sign-in step of an ordinary connect is unchanged", async () => {
+    const code = await runWorkerConnectCommand(["sentry", "--no-wait", "--json"], {
+      workspaceDir,
+      relayUrl: RELAY,
+      fetchImpl: (async () =>
+        Response.json({ sentryIntegration: true })) as unknown as typeof fetch,
+      getAccessToken: async () => {
+        throw new Error("Not authenticated.");
+      },
+      env: {},
+      writeStdout: (chunk) => stdout.push(chunk),
+      writeStderr: (chunk) => out.push(chunk),
+    });
+    expect(code).toBe(2);
+    expect(jsonDoc()).toMatchObject({
+      result: "action_required",
+      code: "not_signed_in",
+      nextSteps: [
+        {
+          id: "sign-in",
+          message: "Sign in first, then run connect again. Other methods: google, x, or email",
+        },
+      ],
+    });
   });
 
   test("with nothing connected it says so and succeeds, signed in or not", async () => {
@@ -344,7 +386,123 @@ describe("connect sentry --disconnect", () => {
   });
 });
 
+describe("--disconnect with a credentials file it cannot trust", () => {
+  const path = () => sentryCredentialPath(workspaceDir);
+  function writeCredentials(content: string) {
+    mkdirSync(dirname(path()), { recursive: true });
+    writeFileSync(path(), content);
+  }
+
+  /** Exit 1 with the stable code, and nothing touched: no relay call, no cleared state. */
+  async function expectRefused(args: string[] = []) {
+    seedRelayState();
+    seedPending();
+    expect(await disconnect([...args, "--json"])).toBe(1);
+    expect(jsonDoc()).toMatchObject({
+      target: "sentry",
+      result: "failure",
+      code: "sentry_credentials_unreadable",
+    });
+    const error = jsonDoc().error as string;
+    expect(error).toContain(path());
+    expect(error).toContain("Nothing was removed, and the relay connection may still exist.");
+    expect(requests).toEqual([]);
+    expect(loadRelayState(workspaceDir)?.sources).toContainEqual({ source: "sentry" });
+    expect(loadPendingSentryAuthorization(workspaceDir)).not.toBeNull();
+    expect(text() + stdout.join("")).not.toContain("secret");
+    return error;
+  }
+
+  const broken: Array<[string, string, string]> = [
+    ["corrupt JSON", '{"version":1,"installations":[{"accessToken":secret', "not valid JSON"],
+    ["an empty file", "", "not valid JSON"],
+    ["null", "null", "not in the expected format"],
+    ["an unknown version", '{"version":2,"installations":[]}', "not in the expected format"],
+    [
+      "only invalid entries",
+      '{"version":1,"installations":[{"orgSlug":"acme","accessToken":"secret"}]}',
+      "1 of its 1 entries",
+    ],
+  ];
+  for (const [name, content, reason] of broken) {
+    test(`${name} changes nothing and fails`, async () => {
+      writeCredentials(content);
+      const error = await expectRefused(["--org", "acme"]);
+      expect(error).toContain(reason);
+      expect(error).toContain("devintern worker connect sentry --no-wait --org acme --json");
+      expect(error).toContain("devintern worker connect sentry --disconnect --org acme --json");
+      expect(readFileSync(path(), "utf8")).toBe(content);
+    });
+  }
+
+  test("a file that cannot be read changes nothing and fails", async () => {
+    // A directory cannot be read as a file by anyone, root included.
+    mkdirSync(path(), { recursive: true });
+    const error = await expectRefused();
+    expect(error).toContain("could not be read (EISDIR)");
+    expect(error).toContain("Make the file readable");
+    expect(existsSync(path())).toBe(true);
+  });
+
+  test("a usable entry is not removed while others are invalid", async () => {
+    await save("acme");
+    const file = JSON.parse(readFileSync(path(), "utf8"));
+    file.installations.push({ orgSlug: "globex", accessToken: "secret" });
+    const content = JSON.stringify(file);
+    writeCredentials(content);
+
+    expect(await expectRefused(["--org", "acme"])).toContain("1 of its 2 entries");
+    expect(readFileSync(path(), "utf8")).toBe(content);
+    // Other callers still get the usable entry.
+    expect(orgs()).toEqual(["acme"]);
+  });
+
+  test("a valid file without entries means nothing is connected", async () => {
+    writeCredentials('{"version":1,"installations":[]}');
+    expect(await disconnect(["--json"])).toBe(0);
+    expect(jsonDoc().result).toBe("disconnected");
+    expect(text()).toContain("No Sentry integration connection to remove");
+  });
+});
+
 describe("monitors after --disconnect", () => {
+  test("an unreadable env_file becomes a warning and the others are still checked", async () => {
+    await save("acme");
+    mkdirSync(join(workspaceDir, "broken.env"));
+    writeFileSync(
+      configPath(),
+      readFileSync(configPath(), "utf8") +
+        monitor("broken", 'env_file = "broken.env"\n') +
+        monitor("plain"),
+    );
+
+    expect(await disconnect(["--json"])).toBe(0);
+    expect(jsonDoc().result).toBe("disconnected");
+    expect(orgs()).toEqual([]);
+    const { warnings } = jsonDoc();
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('credential now: "plain" (acme/plain). Connect again');
+    expect(warnings[1]).toContain('Could not check whether monitor "broken" (acme/broken)');
+    expect(warnings[1]).toContain("EISDIR");
+  });
+
+  test("the reconnect command reaches the integration when SENTRY_AUTH_TOKEN is set", async () => {
+    await save("acme");
+    // An empty value in the entry hides the shell's token from this monitor.
+    writeFileSync(
+      configPath(),
+      readFileSync(configPath(), "utf8") + monitor("plain", 'env = { SENTRY_AUTH_TOKEN = "" }\n'),
+    );
+
+    expect(await disconnect(["--json"], { env: { SENTRY_AUTH_TOKEN: "shell-secret" } })).toBe(0);
+    const command = "devintern worker connect sentry --org acme --no-wait";
+    expect(jsonDoc().warnings).toEqual([
+      expect.stringContaining(`Connect again with \`${command}`),
+    ]);
+    expect(text()).toContain(`   Connect again with \`${command}`);
+    expect(text()).not.toMatch(/connect sentry --org acme(?! --no-wait)/);
+  });
+
   test("names the enabled monitors left without a credential", async () => {
     await save("acme");
     await save("globex");
@@ -365,6 +523,7 @@ describe("monitors after --disconnect", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('credential now: "plain" (acme/plain). Connect again');
     expect(warnings[0]).toContain("devintern worker connect sentry --org acme");
+    expect(text()).not.toContain("--no-wait");
     expect(warnings[0]).toContain("SENTRY_AUTH_TOKEN");
     expect(warnings[0]).toContain("[[error_monitors]]");
     expect(text()).toContain(warnings[0]);

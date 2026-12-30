@@ -10,7 +10,9 @@ import { resolveSentryAuth } from "../observability/sentry-auth";
 import { sentryStoreTokenCommand } from "../observability/sentry-credential-check";
 import {
   loadSentryInstallations,
+  readSentryInstallations,
   removeSentryInstallation,
+  sentryCredentialPath,
 } from "../observability/sentry-oauth-store";
 import type { SentryInstallation } from "../observability/sentry-oauth-store";
 import { refreshRelayUrl } from "../relay/oauth-relay-common";
@@ -25,15 +27,65 @@ import type { SentryErrorMonitorConfig } from "../workspace/config";
 import { buildErrorMonitorEnv } from "../workspace/env";
 import { hasSavedMonitorToken } from "../workspace/error-monitor-file";
 import { polledErrorMonitors } from "../workspace/worker-mode";
-import { failMonitorConnect, requireMonitorSignIn } from "./worker-connect-monitor";
+import {
+  failMonitorConnect,
+  hasSentryEnvToken,
+  requireMonitorSignIn,
+} from "./worker-connect-monitor";
 import type { MonitorConnectContext } from "./worker-connect-monitor";
+
+/** This command again, for `org` (already quoted) when there is one to name. */
+function disconnectCommand({ parsed, workspaceSuffix }: MonitorConnectContext, org?: string) {
+  return (
+    `devintern worker connect sentry --disconnect${org ? ` --org ${org}` : ""}` +
+    `${parsed.json ? " --json" : ""}${workspaceSuffix}`
+  );
+}
+
+/**
+ * The command that connects an organization through the integration again. With
+ * `SENTRY_AUTH_TOKEN` set only `--no-wait` gets there. Unsetting the variable
+ * would not do: `connect` also reads it from the workspace's .env.
+ */
+function reconnectCommand(context: MonitorConnectContext, orgSlug: string): string {
+  const noWait = hasSentryEnvToken(context) ? " --no-wait" : "";
+  return `devintern worker connect sentry --org ${shellQuote(orgSlug)}${noWait}${context.workspaceSuffix}`;
+}
+
+/** Refuse to act on a credentials file that may hide a connection; the relay may still have it. */
+function failUnreadableCredentials(
+  context: MonitorConnectContext,
+  problem: NonNullable<ReturnType<typeof readSentryInstallations>["problem"]>,
+): number {
+  const { organization, json } = context.parsed;
+  const org = organization === undefined ? "<slug>" : shellQuote(organization);
+  // `--no-wait` always starts a new install; without it a usable entry or a token is used instead.
+  const connect =
+    `devintern worker connect sentry --no-wait --org ${org}` +
+    `${json ? " --json" : ""}${context.workspaceSuffix}`;
+  const reconnect =
+    `run \`${connect}\` and the command it prints to save a fresh entry (no project has to be ` +
+    `chosen), then \`${disconnectCommand(context, org)}\``;
+  return failMonitorConnect(context, {
+    code: "sentry_credentials_unreadable",
+    error:
+      `Cannot tell which Sentry organizations are connected from ` +
+      `${sentryCredentialPath(context.workspaceDir)}: ${problem.reason}. Nothing was removed, and ` +
+      "the relay connection may still exist. " +
+      (problem.kind === "unreadable"
+        ? "Make the file readable and run the command again. If that is not possible, move it " +
+          `away, then for each organization to disconnect ${reconnect}.`
+        : `For each organization to disconnect, ${reconnect}. Connecting replaces the unusable ` +
+          "content of the file, so note any organization you still need from it first."),
+  });
+}
 
 /** The entry `--org` names, or the only one there is; otherwise the exit code of a failure. */
 function chooseInstallation(
   context: MonitorConnectContext,
   installations: SentryInstallation[],
 ): SentryInstallation | number {
-  const { organization, json } = context.parsed;
+  const { organization } = context.parsed;
   const connected = installations.map((entry) => entry.orgSlug).join(", ");
   if (organization !== undefined) {
     const wanted = organization.toLowerCase();
@@ -50,7 +102,7 @@ function chooseInstallation(
     code: "org_required",
     error:
       `Several Sentry organizations are connected (${connected}); nothing was removed. Choose one: ` +
-      `\`devintern worker connect sentry --disconnect --org <slug>${json ? " --json" : ""}${context.workspaceSuffix}\`.`,
+      `\`${disconnectCommand(context, "<slug>")}\`.`,
     missing: ["--org"],
   });
 }
@@ -75,31 +127,52 @@ function monitorsOf(context: MonitorConnectContext, orgSlug: string): SentryErro
     });
 }
 
+/** Which credential a monitor has now that the connection is gone. */
+function remainingCredential(
+  { config, workspaceDir, deps }: MonitorConnectContext,
+  monitor: SentryErrorMonitorConfig,
+): "none" | "shell-only" | "saved" {
+  const repo = config.repos.find((entry) => entry.name === monitor.repo);
+  const team = config.teams.find((entry) => entry.name === monitor.team);
+  if (!repo) return "saved";
+  const env = buildErrorMonitorEnv(monitor, repo, team, workspaceDir, {
+    processEnv: deps.env ?? process.env,
+  });
+  if (!resolveSentryAuth(monitor, env, workspaceDir)) return "none";
+  return hasSavedMonitorToken(config, monitor, "SENTRY_AUTH_TOKEN", workspaceDir)
+    ? "saved"
+    : "shell-only";
+}
+
 /** What the removal means for the monitors that could use the connection. */
 function monitorWarnings(
   context: MonitorConnectContext,
   monitors: SentryErrorMonitorConfig[],
   reconnect: string,
 ): string[] {
-  const { config, workspaceDir, deps } = context;
   const name = (monitor: SentryErrorMonitorConfig) =>
     `"${monitor.id}" (${monitor.organization}/${monitor.project})`;
   const without: string[] = [];
   const warnings: string[] = [];
   for (const monitor of monitors) {
-    const repo = config.repos.find((entry) => entry.name === monitor.repo);
-    const team = config.teams.find((entry) => entry.name === monitor.team);
-    if (!repo) continue;
-    const env = buildErrorMonitorEnv(monitor, repo, team, workspaceDir, {
-      processEnv: deps.env ?? process.env,
-    });
-    if (!resolveSentryAuth(monitor, env, workspaceDir)) {
+    let credential: ReturnType<typeof remainingCredential>;
+    try {
+      credential = remainingCredential(context, monitor);
+    } catch (error) {
+      // The connection is already gone: an unreadable env file must not hide that.
+      warnings.push(
+        `Could not check whether monitor ${name(monitor)} still has a Sentry credential: ` +
+          `${(error as Error).message}.`,
+      );
+      continue;
+    }
+    if (credential === "none") {
       without.push(name(monitor));
-    } else if (!hasSavedMonitorToken(config, monitor, "SENTRY_AUTH_TOKEN", workspaceDir)) {
+    } else if (credential === "shell-only") {
       warnings.push(
         `Monitor ${name(monitor)} now depends on the SENTRY_AUTH_TOKEN of this shell; a worker ` +
           "started elsewhere, for example as a service, has no credential for it. To save the " +
-          `token, run \`${sentryStoreTokenCommand(monitor, workspaceDir)}\` in this shell.`,
+          `token, run \`${sentryStoreTokenCommand(monitor, context.workspaceDir)}\` in this shell.`,
       );
     }
   }
@@ -133,8 +206,10 @@ export async function disconnectSentry(
   context: MonitorConnectContext,
   getAccessToken: () => Promise<string>,
 ): Promise<number> {
-  const { workspaceDir, deps, workspaceSuffix } = context;
-  const installations = loadSentryInstallations(workspaceDir);
+  const { workspaceDir, parsed, deps, workspaceSuffix } = context;
+  const { installations, problem } = readSentryInstallations(workspaceDir);
+  // Even when the wanted entry is usable: removing it rewrites the file without the others.
+  if (problem) return failUnreadableCredentials(context, problem);
   if (installations.length === 0) {
     console.log(
       clearSharedState(workspaceDir)
@@ -152,11 +227,16 @@ export async function disconnectSentry(
     accessToken = await getAccessToken();
   } catch (error) {
     const reason = (error as Error).message;
+    const retryCommand = disconnectCommand(
+      context,
+      parsed.organization === undefined ? undefined : shellQuote(parsed.organization),
+    );
     return requireMonitorSignIn(context, {
       error: reason,
+      retryCommand,
       message:
         `Disconnecting Sentry needs your DevIntern sign-in: ${reason}\n` +
-        `   Nothing was removed. Run \`devintern worker login${workspaceSuffix}\`, then try again.`,
+        `   Nothing was removed. Run \`devintern worker login${workspaceSuffix}\`, then \`${retryCommand}\`.`,
     });
   }
 
@@ -200,7 +280,7 @@ export async function disconnectSentry(
     "   Other workspaces and machines on this DevIntern account that use this Sentry " +
       "organization lose the connection too.",
   );
-  const reconnect = `devintern worker connect sentry --org ${shellQuote(orgSlug)}${workspaceSuffix}`;
+  const reconnect = reconnectCommand(context, orgSlug);
   console.log(`   Connect again with \`${reconnect}\`.`);
   return reportDisconnected(context, monitorWarnings(context, monitors, reconnect));
 }
