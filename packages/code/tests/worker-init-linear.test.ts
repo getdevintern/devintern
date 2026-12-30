@@ -224,6 +224,76 @@ describe("worker init wizard with Linear", () => {
     expect(logs.join("\n")).toContain("Linear is not connected yet.");
   });
 
+  /** A signed-out wizard whose sign-in ends as `signIn` does. */
+  function signedOut(signIn: () => Promise<null>): Partial<WorkerInitDeps> & { waits: number[] } {
+    const waits: number[] = [];
+    return {
+      waits,
+      getUser: async () => null,
+      signIn: () => {
+        waits.push(1);
+        return signIn();
+      },
+      githubSignIn: {},
+      checkAutomationLicense: async () => "not signed in",
+      dryRunQuery: async () => {
+        throw new Error("the query must not run");
+      },
+    };
+  }
+
+  test("skipping the sign-in saves the setup, asks once and runs no query", async () => {
+    const deps = signedOut(async () => null);
+    const result = await runWorkerInit(wizard([], deps));
+
+    expect(result.ok).toBe(true);
+    // The other menu is the pull request step's; neither it nor the Pilot step signs in again.
+    expect(logs.filter((line) => line.includes("connect to Linear?"))).toHaveLength(1);
+    expect(deps.waits).toHaveLength(1);
+    expect(connects).toEqual([]);
+    const output = logs.join("\n");
+    expect(output).toContain("Linear is not connected yet; connect it after setup.");
+    expect(output).toContain("checks the query once Linear is connected");
+    expect(questions).not.toContain(BACK);
+    const config = readFileSync(workspaceConfigPath(workspaceDir), "utf8");
+    expect(config).toContain('tracker = "linear"');
+    expect(config).toContain("task_query = ");
+    expect(workspaceEnv()).toContain("TASK_TRACKER=linear");
+
+    // Running it again offers the connection again.
+    logs.length = 0;
+    await runWorkerInit(
+      wizard(
+        [],
+        signedOut(async () => null),
+      ),
+    );
+    expect(logs.filter((line) => line.includes("connect to Linear?"))).toHaveLength(1);
+  });
+
+  test("declining the sign-in question is a skip too", async () => {
+    const deps = signedOut(async () => null);
+    const base = wizard([], deps);
+    const prompt = base.prompt!;
+    const result = await runWorkerInit({
+      ...base,
+      prompt: async (question) =>
+        question.startsWith("Sign in with GitHub now?") ? "n" : prompt(question),
+    });
+    expect(result.ok).toBe(true);
+    expect(deps.waits).toEqual([]);
+    expect(logs.filter((line) => line.includes("connect to Linear?"))).toHaveLength(1);
+  });
+
+  test("a sign-in that fails asks again, up to the retry limit", async () => {
+    const deps = signedOut(async () => {
+      throw new Error("callback timed out");
+    });
+    const run = runWorkerInit(wizard([], deps));
+    await expect(run).rejects.toThrow("Linear did not connect");
+    expect(deps.waits).toHaveLength(3);
+  });
+
   /** A workspace an earlier run saved, optionally with Linear `[[teams]]`. */
   function savedSetup(teams: string[] = []): void {
     mkdirSync(workspaceDir, { recursive: true });

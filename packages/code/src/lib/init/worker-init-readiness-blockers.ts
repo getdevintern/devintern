@@ -26,7 +26,10 @@ export function onlyPersonSteps(blockers: readonly ReadinessBlocker[]): boolean 
   return blockers.length > 0 && blockers.every((blocker) => blocker.action);
 }
 
-/** Connecting an integration; GitHub gets its command, the others their hint. */
+/** `Run `devintern worker connect linear …` (who approves), or set LINEAR_API_KEY in …` */
+const CONNECT_TRACKER_HINT = /^Run (`[^`]+`) \([^)]*\), or set (.+)$/;
+
+/** Connecting an integration: its command, then the token that replaces it. */
 function connectBlocker(
   check: ReadinessCheck,
   hint: string,
@@ -40,7 +43,10 @@ function connectBlocker(
   const flags = { action: true, linear: true, ...(session ? { needsSession: true } : {}) };
   if (target !== "github") {
     const name = target ? connectTargetLabel(target) : "your tracker";
-    return { text: `Connect ${name}: ${hint.replace(/^Run /, "run ")}`, ...flags };
+    const how = CONNECT_TRACKER_HINT.test(hint)
+      ? hint.replace(CONNECT_TRACKER_HINT, "$1 (or set $2)")
+      : hint.replace(/^Run /, "run ");
+    return { text: `Connect ${name}: ${how}`, ...flags };
   }
   const name = `Connect GitHub${check.id === "credentials" ? "" : " so it can open pull requests"}`;
   if (!session) return { text: `${name}: ${hint}`, ...flags };

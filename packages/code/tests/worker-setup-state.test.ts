@@ -103,6 +103,21 @@ describe("workerSetupGaps", () => {
     expect(await gaps(only + configText(NO_QUERY), env)).toEqual([]);
   });
 
+  test.each([
+    ["linear", "LINEAR_API_KEY=key\n"],
+    ["jira", "JIRA_BASE_URL=https://a.atlassian.net\nJIRA_EMAIL=a@b.test\nJIRA_API_TOKEN=t\n"],
+    ["github", "GITHUB_REPO=acme/app\nGITHUB_TOKEN=t\n"],
+  ])("%s left unconnected is a gap until it has a credential", async (tracker, credential) => {
+    const toml = configText(`[defaults]\ntracker = "${tracker}"\ntask_query = "q"\n`);
+    const env = { LICENSE_KEY: "key" };
+    expect(await gaps(toml, env)).toEqual(["tracker"]);
+    expect(describeSetupGaps(["tracker"])).toBe("connect your tracker");
+    const team = `\n[[teams]]\nname = "a"\ntracker = "${tracker}"\ntask_query = "q"\n`;
+    expect(await gaps(toml + team, env)).toEqual([]);
+    write(".env", credential);
+    expect(await gaps(toml, env)).toEqual([]);
+  });
+
   test("unreadable state counts as finished", async () => {
     mkdirSync(join(workspaceDir, ".env"), { recursive: true });
     expect(await gaps(configText(NO_QUERY))).toEqual([]);
