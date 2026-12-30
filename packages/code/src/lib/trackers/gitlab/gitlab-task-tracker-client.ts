@@ -13,10 +13,12 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import {
+  AttachmentBudget,
+  attachmentHttpError,
   fetchWithPinnedAuth,
+  fetchWithSignal,
   GitLabClient,
   sanitizeGitlabBaseUrl,
-  uniqueAttachmentTarget,
 } from "@devintern/task-trackers";
 import type { GitLabIssue, GitLabLinkedIssue, PullRequestLink } from "@devintern/task-trackers";
 import type {
@@ -43,8 +45,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
+import { saveLinkedAttachment } from "../shared/save-attachments";
 
 /** Candidate upload links in issue markdown; {@link parseUploadUrl} decides. */
 const GITLAB_ATTACHMENT_URL_REGEX = /https?:\/\/[^\s)"'\]]+\/uploads\/[^\s)"'\]]+/g;
@@ -275,39 +276,42 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
   // Attachments (scan upload links embedded in the issue body)
   // ------------------------------------------------------------------
 
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
     const issue = await this.gitlabClient.getIssue(this.toIssueIid(taskKey));
-    return this.downloadAttachmentsFromContent(issue.description || "", outputDir);
+    return this.downloadAttachmentsFromContent(
+      issue.description || "",
+      outputDir,
+      undefined,
+      budget,
+    );
   }
 
   async downloadAttachmentsFromContent(
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget: AttachmentBudget = new AttachmentBudget(),
   ): Promise<Map<string, string>> {
     const result = existingMap ?? new Map<string, string>();
     const urls = htmlContent.match(GITLAB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
       const upload = parseUploadUrl(url, this.baseUrl);
-      if (!upload || result.has(url)) continue;
-      // Decoding can reintroduce separators (`%2F..%2F`).
-      const resolved = resolveAttachmentPath(outputDir, upload.filename);
-      if (!resolved) continue;
-      const { filePath } = uniqueAttachmentTarget(resolved, result);
-      try {
-        const response = await this.fetchUpload(upload.secret, upload.filename);
-        if (!response.ok) continue;
+      if (!upload) continue;
+      const { secret, filename } = upload;
+      const link = { url, names: [filename] };
+      await saveLinkedAttachment(link, outputDir, result, budget, async (signal) => {
+        const response = await this.fetchUpload(secret, filename, signal);
+        if (!response.ok) throw attachmentHttpError(response);
         // A sign-in page answers 200 too; saving it would replace the real link.
         const isHtml = response.headers.get("content-type")?.startsWith("text/html");
-        if (isHtml && !/\.html?$/i.test(resolved.filename)) continue;
-        const buffer = await response.arrayBuffer();
-        mkdirSync(outputDir, { recursive: true });
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(url, filePath);
-      } catch {
-        // Skip attachments that fail to download
-      }
+        if (isHtml && !/\.html?$/i.test(filename)) throw new Error("not the uploaded file");
+        return response;
+      });
     }
 
     return result;
@@ -318,7 +322,7 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
    * which accepts the PAT where the web upload URL may not. The token is sent to
    * this one URL only, never to a redirect target.
    */
-  private fetchUpload(secret: string, filename: string): Promise<Response> {
+  private fetchUpload(secret: string, filename: string, signal: AbortSignal): Promise<Response> {
     const url = new URL(
       `${this.baseUrl}/api/v4/projects/${encodeURIComponent(this.projectPath)}` +
         `/uploads/${secret}/${encodeURIComponent(filename)}`,
@@ -327,6 +331,7 @@ export class GitLabTaskTrackerClient implements TaskTrackerClient {
       url.href,
       { "PRIVATE-TOKEN": this.token },
       (hop) => hop.href === url.href,
+      fetchWithSignal(signal),
     );
   }
 

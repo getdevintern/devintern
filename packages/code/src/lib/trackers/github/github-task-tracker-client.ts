@@ -13,9 +13,11 @@ import { transitionIssueStatus } from "../shared/issue-status-policy";
  */
 
 import {
+  AttachmentBudget,
+  attachmentHttpError,
   fetchWithPinnedAuth,
+  fetchWithSignal,
   GitHubClient,
-  uniqueAttachmentTarget,
 } from "@devintern/task-trackers";
 import type {
   GitHubClientToken,
@@ -54,8 +56,7 @@ import type {
   ClarityAssessmentLike,
   EstimationResultLike,
 } from "../shared/markdown-comment-formatter";
-import { resolveAttachmentPath } from "../shared/attachment-path";
-import { mkdirSync, writeFileSync } from "fs";
+import { saveLinkedAttachment } from "../shared/save-attachments";
 import path from "path";
 
 /** URL patterns for GitHub-hosted attachments embedded in issue markdown. */
@@ -331,42 +332,40 @@ export class GitHubTaskTrackerClient implements TaskTrackerClient {
   // Attachments (GitHub has no attachment API; scan body/content URLs)
   // ------------------------------------------------------------------
 
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
     const issue = await this.githubClient.getIssue(this.toIssueNumber(taskKey));
-    return this.downloadAttachmentsFromContent(issue.body || "", outputDir);
+    return this.downloadAttachmentsFromContent(issue.body || "", outputDir, undefined, budget);
   }
 
   async downloadAttachmentsFromContent(
     htmlContent: string,
     outputDir: string,
     existingMap?: Map<string, string>,
+    budget: AttachmentBudget = new AttachmentBudget(),
   ): Promise<Map<string, string>> {
     const result = existingMap ?? new Map<string, string>();
     const urls = htmlContent.match(GITHUB_ATTACHMENT_URL_REGEX) || [];
 
     for (const url of urls) {
-      if (result.has(url)) continue;
       const parsed = new URL(url);
       if (!isGitHubAttachmentUrl(parsed)) continue;
-      const resolved = resolveAttachmentPath(outputDir, path.basename(parsed.pathname));
-      if (!resolved) continue;
-      const { filePath } = uniqueAttachmentTarget(resolved, result);
-      try {
+      const link = { url, names: [path.basename(parsed.pathname)] };
+      await saveLinkedAttachment(link, outputDir, result, budget, async (signal) => {
         const token = typeof this.token === "string" ? this.token : await this.token();
         // Uploads redirect to signed storage URLs, which must not see the token.
         const response = await fetchWithPinnedAuth(
           url,
           { Authorization: `Bearer ${token}` },
           isGitHubAttachmentUrl,
+          fetchWithSignal(signal),
         );
-        if (!response.ok) continue;
-        const buffer = await response.arrayBuffer();
-        mkdirSync(outputDir, { recursive: true });
-        writeFileSync(filePath, Buffer.from(buffer));
-        result.set(url, filePath);
-      } catch {
-        // Skip attachments that fail to download
-      }
+        if (!response.ok) throw attachmentHttpError(response);
+        return response;
+      });
     }
 
     return result;

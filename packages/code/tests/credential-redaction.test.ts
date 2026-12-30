@@ -96,6 +96,9 @@ const SHAPES: Array<[shape: string, text: string, secret: string]> = [
   ["assignment plural env", "API_TOKENS=tokenlistvalue1", "tokenlistvalue1"],
   ["assignment plural camel", "refreshTokens: refreshvalue2", "refreshvalue2"],
   ["assignment plural json", '{"accessTokens": ["acc3ss1", "acc3ss2"]}', "acc3ss1"],
+  ["license key short", `key CODE${r("-A1B2", 4)} rejected`, "A1B2"],
+  ["license key uuid", `key CODE-${r("A", 8)}${r("-B2C3", 3)}-${r("D", 12)} rejected`, "B2C3"],
+  ["assignment license key json", '{"licenseKey":"madeupvalue"}', "madeupvalue"],
   ["github after dash", `x-ghp_${r("A", 36)}`, `ghp_${r("A", 36)}`],
   ["aws after dash", `id-AKIA${r("Q", 16)}`, `AKIA${r("Q", 16)}`],
   ["openai after dash", `key-sk-${r("a", 40)}`, r("a", 40)],
@@ -124,6 +127,7 @@ const BENIGN: string[] = [
   "compat_mode: legacy",
   "Bearer tokens are documented in the README",
   "Basic usage: devintern run",
+  "LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX",
 ];
 
 describe.each(REDACTORS)("%s", (_name, redact) => {
@@ -158,12 +162,26 @@ describe.each(REDACTORS)("%s", (_name, redact) => {
       r("-AIza", 20_000),
       r("https://a:b'", 8_334),
       r("API_TOKENS=1 ", 7_693),
+      r("CODE-A1B2-", 10_000),
+      r("LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX ", 2_703),
+      `LICENSE_KEY=CODE-XXXX-XXXX-XXXX-XXXX${r("-", 100_000)}a`,
     ];
     for (const input of inputs) {
       const started = performance.now();
       redact(input);
       expect(performance.now() - started).toBeLessThan(500);
     }
+  });
+});
+
+describe("license key assignments", () => {
+  test.each([
+    ["short", `CODE${r("-A1B2", 4)}`],
+    ["uuid", `CODE-${r("A", 8)}${r("-B2C3", 3)}-${r("D", 12)}`],
+  ])("leave no fragment of a %s key", (_form, key) => {
+    const masked = "LICENSE_KEY=[redacted]";
+    expect(redactSecrets(`LICENSE_KEY=${key}`)).toBe(masked);
+    expect(redactReportText(`LICENSE_KEY=${key}`, reportOptions)).toBe(masked);
   });
 });
 

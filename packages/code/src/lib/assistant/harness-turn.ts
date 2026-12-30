@@ -421,7 +421,10 @@ interface TurnProcess {
   /** Whether the event stream has delivered the turn's result (`done`). */
   answered: () => boolean;
   timeoutMs: number;
-  /** Removes per-run files; called once when the process is gone. */
+  /**
+   * Removes per-run files; called once, after `close` or a spawn failure, and
+   * for a stopped turn only once the whole process group is gone.
+   */
   cleanup: () => void;
 }
 
@@ -511,10 +514,13 @@ function watchTurnProcess(turn: TurnProcess): RunningAssistantTurn {
     child.on("close", (code) => {
       clearTimeout(timer);
       idleWatch.dispose();
-      cleanupOnce();
-      // Bun emits `close` before `error` when the spawn itself fails: let a
-      // pending `error` settle the turn with the real cause.
-      const finish = (): void => void setImmediate(() => settle(code));
+      const finish = (): void => {
+        cleanupOnce();
+        // Bun emits `close` before `error` when the spawn itself fails: let a
+        // pending `error` settle the turn with the real cause.
+        setImmediate(() => settle(code));
+      };
+      // A stopped turn can close while a child of the agent is still running.
       if (stopping) void stopping.then(finish);
       else finish();
     });

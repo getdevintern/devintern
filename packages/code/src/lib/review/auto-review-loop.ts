@@ -28,6 +28,7 @@ import type { ReviewRound } from "./review-ledger";
 import { harnessRoundLabel } from "../observability/harness-logs";
 import { gitCredentialEnv } from "../utils/git-credentials";
 import { readHeadSha } from "../utils/git-head";
+import { sharedCloneGitEnv } from "../utils/shared-clone-git-env";
 import { runAgentPrompt } from "./agent-prompt";
 import { parseReviewFeedback } from "./parse-feedback";
 import { amendCommit, assertOnExpectedBranch, commitChanges, pushChanges } from "./auto-review-git";
@@ -317,7 +318,11 @@ function gitNetworkSync(args: string[], workingDir: string): string {
     cwd: workingDir,
     encoding: "utf-8",
     stdio: "pipe",
-    env: gitCredentialEnv(args, process.env, { cwd: workingDir }),
+    env: sharedCloneGitEnv(
+      args,
+      gitCredentialEnv(args, process.env, { cwd: workingDir }),
+      workingDir,
+    ),
   });
 }
 

@@ -119,8 +119,10 @@ export interface Plan {
   /** Flags named on the command line (only these are updated in an existing workspace). */
   setTracker: boolean;
   setTaskQuery: boolean;
-  /** No `--task-query` and none saved: `taskQuery` is the tracker's default. */
+  /** No `--task-query` and none saved for this tracker: `taskQuery` is its default. */
   taskQueryDefaulted: boolean;
+  /** Says that the query saved for another tracker is replaced by this tracker's default. */
+  replacedQueryWarning?: string;
   /**
    * `slug` is the GitHub `owner/name`, or null for a non-GitHub remote.
    */
@@ -569,6 +571,40 @@ function fallbackQueryNote(tracker: string, query: string): string {
     : `ℹ️  No --task-query: picking up tasks that match ${query}`;
 }
 
+/** The ready-tasks query of this run, and where it came from. */
+interface QueryChoice {
+  /** Undefined when the tracker has no default: `--task-query` is missing. */
+  taskQuery?: string;
+  /** `taskQuery` is the tracker's default. */
+  defaulted: boolean;
+  /** The saved query that is dropped because it was written for `tracker`. */
+  replaced?: { query: string; tracker: string };
+}
+
+/**
+ * `--task-query`, else the saved query, else the tracker's default. A saved
+ * query is in its own tracker's language, so it is reused only while the
+ * tracker stays the same.
+ */
+function chooseTaskQuery(
+  flagQuery: string | undefined,
+  tracker: string | undefined,
+  saved: WorkspaceConfig["defaults"] | undefined,
+): QueryChoice {
+  if (flagQuery) return { taskQuery: flagQuery, defaulted: false };
+  const switched = Boolean(saved?.tracker) && saved?.tracker !== tracker;
+  if (saved?.taskQuery && !switched) return { taskQuery: saved.taskQuery, defaulted: false };
+  const taskQuery = newWorkspaceQuery(tracker);
+  return {
+    taskQuery,
+    defaulted: Boolean(taskQuery),
+    // Trackers can share a default (GitHub and GitLab): nothing is replaced then.
+    ...(saved?.taskQuery && saved.taskQuery !== taskQuery
+      ? { replaced: { query: saved.taskQuery, tracker: saved.tracker } }
+      : {}),
+  };
+}
+
 /**
  * Query step: the query and the credentials it runs with complete the plan
  * (every missing flag and variable is reported at once). Touches nothing on disk.
@@ -583,9 +619,11 @@ export async function planQuery(
   let { envFileValues } = draft;
   const tracker = flagTracker ?? existing?.defaults.tracker;
   const flagQuery = args.taskQuery?.trim();
-  const savedQuery = existing?.defaults.taskQuery;
-  const fallbackQuery = flagQuery || savedQuery ? undefined : newWorkspaceQuery(tracker);
-  const taskQuery = flagQuery || savedQuery || fallbackQuery;
+  const { taskQuery, defaulted, replaced } = chooseTaskQuery(
+    flagQuery,
+    tracker,
+    existing?.defaults,
+  );
   // Same parser the worker and `worker doctor` use, so all three agree.
   const workspaceEnv = parseEnvFile(workspaceEnvPath(ctx.workspaceDir));
   const repoEnv = await registeredRepoEnv(draft, ctx);
@@ -638,7 +676,7 @@ export async function planQuery(
     ),
   });
   if (missing.length > 0) return missingInputFailure(tracker, missing);
-  if (fallbackQuery) notes.push(fallbackQueryNote(tracker!, fallbackQuery));
+  if (defaulted && !replaced) notes.push(fallbackQueryNote(tracker!, taskQuery!));
 
   const wrongLanguage = wrongQueryLanguage(tracker!, taskQuery!);
   if (wrongLanguage) {
@@ -654,8 +692,15 @@ export async function planQuery(
       tracker: tracker!,
       taskQuery: taskQuery!,
       setTracker: Boolean(flagTracker) || configSnapshot === null,
-      setTaskQuery: Boolean(flagQuery || fallbackQuery) || configSnapshot === null,
-      taskQueryDefaulted: Boolean(fallbackQuery),
+      setTaskQuery: Boolean(flagQuery) || defaulted || configSnapshot === null,
+      taskQueryDefaulted: defaulted,
+      ...(replaced
+        ? {
+            replacedQueryWarning:
+              `The saved query "${replaced.query}" was for ${replaced.tracker}; ` +
+              `picking up tasks that match ${taskQuery}`,
+          }
+        : {}),
       repo,
       credentialEnv,
       envUpdates,

@@ -412,6 +412,10 @@ async function queryStep(run: SetupRun): Promise<StepResult> {
     });
     if (!planned.ok) return failFlags(run, planned);
     run.plan = planned.plan;
+    // A warning, not a note: notes are left out of the `--json` report.
+    if (planned.plan.replacedQueryWarning) {
+      run.report.warnings.push(planned.plan.replacedQueryWarning);
+    }
     if (planned.plan.githubSignInPreferred) {
       run.report.warnings.push(
         "Found a GitHub CLI (`gh`) token and did not save it, because Sign in with GitHub comes " +

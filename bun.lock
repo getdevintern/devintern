@@ -29,6 +29,7 @@
       "name": "@devintern/auth",
       "version": "0.1.0",
       "dependencies": {
+        "@devintern/utils": "workspace:*",
         "@supabase/supabase-js": "^2.119.2",
       },
       "devDependencies": {

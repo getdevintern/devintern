@@ -26,6 +26,8 @@ import { createHash, randomUUID } from "crypto";
 import { Utils } from "../utils";
 import { withRepoGitLock } from "../utils/repo-git-lock";
 import { hasUncommittedWork } from "../utils/git-stage";
+import { removeAbandonedConfigLock } from "../utils/config-lock-placeholder";
+import { executeGitCommandWithConfigLockRetry } from "../utils/git-exec";
 import { disableAutoWorktreePrune } from "../utils/worktree-setup";
 import {
   clearWorktreeKept,
@@ -142,10 +144,11 @@ export class RepoManager {
     }
   }
 
-  private gitEnvOption(repoName: string, runEnv?: Env): { env?: NodeJS.ProcessEnv } {
+  private gitEnvOption(repoName: string, runEnv?: Env): { env: NodeJS.ProcessEnv } {
     const remembered = this.gitEnvs.get(repoName);
     const env = runGitEnv(remembered ?? {}, runEnv) ?? remembered;
-    return env ? { env } : {};
+    // Always named, so git commands recognize this workspace's shared clones.
+    return { env: { ...env, DEVINTERN_WORKSPACE_DIR: this.workspaceDir } };
   }
 
   /** Absolute path of a repo's bare clone. */
@@ -186,6 +189,8 @@ export class RepoManager {
   private async ensureBareCloneUnlocked(repo: RepoConfig, runEnv?: Env): Promise<string> {
     const clonePath = this.bareClonePath(repo.name);
     if (existsSync(clonePath)) {
+      // Before any config write below; two of them stop the task when they fail.
+      removeAbandonedConfigLock(clonePath);
       const currentRemote = await Utils.executeGitCommand(["remote", "get-url", "origin"], {
         cwd: clonePath,
       });
@@ -195,7 +200,7 @@ export class RepoManager {
         );
       }
       if (currentRemote.output.trim() !== repo.remote) {
-        const updateRemote = await Utils.executeGitCommand(
+        const updateRemote = await executeGitCommandWithConfigLockRetry(
           ["remote", "set-url", "origin", repo.remote],
           { cwd: clonePath },
         );

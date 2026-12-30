@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 
 import { createErrorMonitorProvider } from "../src/lib/acquirers/error-monitor";
 import { runWorkerConnectCommand } from "../src/lib/init/worker-connect";
@@ -129,6 +137,8 @@ function relayAction(body: Record<string, unknown>): Response {
       return refreshResponse();
     case "register-sentry-app":
       return registerResponse();
+    case "disconnect-sentry-app":
+      return Response.json({ removed: true });
     default:
       return refusal(400, "unsupported action");
   }
@@ -439,6 +449,28 @@ describe("connect sentry with a relay that has the integration", () => {
 
     expect(await connect(["--claim", CLAIM, "--json"], { cwd: checkout })).toBe(2);
     expect(jsonDoc().nextSteps[0].command).toContain("--repo web");
+  });
+
+  // The steps `--disconnect` prints for a credentials file it cannot use.
+  test("--no-wait and --status replace a corrupt credentials file, so --disconnect works", async () => {
+    const env = { SENTRY_AUTH_TOKEN: "shell-token" };
+    const path = sentryCredentialPath(workspaceDir);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{ corrupt");
+    expect(await connect(["--disconnect", "--org", "acme"], { env })).toBe(1);
+
+    expect(await connect(["--no-wait", "--org", "acme"], { env })).toBe(2);
+    approveInstall();
+    // No project is chosen, but the authorization is saved.
+    expect(await connect(["--status", "--org", "acme"], { env })).toBe(2);
+    expect(findSentryInstallation(workspaceDir, "acme")?.accessToken).toBe("access-1");
+
+    expect(await connect(["--disconnect", "--org", "acme"], { env })).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({
+      action: "disconnect-sentry-app",
+      installationId: INSTALLATION_ID,
+    });
+    expect(existsSync(path)).toBe(false);
   });
 
   test("a broken organization is installed again rather than replaced by a healthy one", async () => {

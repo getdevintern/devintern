@@ -7,6 +7,9 @@ import type { ParsedConnectArgs } from "./worker-connect-args";
 /** Targets with an authorization that `--no-wait` starts and `--status` checks. */
 const AUTHORIZATION_TARGETS = new Set(["github", "linear", "jira", "sentry"]);
 
+/** Targets with a relay connection that `--disconnect` removes. */
+const DISCONNECT_TARGETS = new Set(["gitlab", "jira", "sentry"]);
+
 /** Targets that have no team of their own to select. */
 const TEAMLESS_TARGETS = new Set(["gitlab", "all", "status", "sentry", "datadog"]);
 
@@ -29,6 +32,22 @@ const SENTRY_ONLY_FLAGS: readonly FlagCheck[] = [
   ["--sentry-url", (parsed) => parsed.sentryUrl !== undefined],
   ["--token", (parsed) => parsed.token],
   ["--claim", (parsed) => parsed.claim !== undefined],
+];
+
+const SELF_HOSTED_URL_FLAG = "--sentry-url (self-hosted Sentry uses auth tokens)";
+
+/** What `connect sentry --disconnect` cannot be combined with; `--takeover` is refused for every target. */
+const SENTRY_DISCONNECT_CONFLICTS: readonly FlagCheck[] = [
+  ["--no-wait", (parsed) => parsed.noWait],
+  ["--status", (parsed) => parsed.status],
+  ["--claim", (parsed) => parsed.claim !== undefined],
+  ["--token", (parsed) => parsed.token],
+  ["--env-file", (parsed) => parsed.envFile !== undefined],
+  ["--project", (parsed) => parsed.projects.length > 0],
+  ["--repo", (parsed) => parsed.repo !== undefined],
+  ["--query", (parsed) => parsed.query !== undefined],
+  ["--yes", (parsed) => parsed.yes],
+  [SELF_HOSTED_URL_FLAG, (parsed) => !isSentryCloudUrl(parsed.sentryUrl)],
 ];
 
 /** The OAuth flags of a tracker target, which exclude each other. */
@@ -78,6 +97,10 @@ function validateOAuthTrackerArgs(parsed: ParsedConnectArgs): string | undefined
 /** The integration flags of `connect sentry` exclude the auth-token ones. */
 function validateSentryArgs(parsed: ParsedConnectArgs): string | undefined {
   if (parsed.target !== "sentry") return undefined;
+  if (parsed.disconnect) {
+    const other = SENTRY_DISCONNECT_CONFLICTS.find(([, isSet]) => isSet(parsed));
+    return other ? `--disconnect and ${other[0]} cannot be combined.` : undefined;
+  }
   const steps = [
     parsed.claim !== undefined && "--claim",
     parsed.noWait && "--no-wait",
@@ -90,7 +113,7 @@ function validateSentryArgs(parsed: ParsedConnectArgs): string | undefined {
     ? "--token"
     : parsed.envFile !== undefined
       ? "--env-file"
-      : !isSentryCloudUrl(parsed.sentryUrl) && "--sentry-url (self-hosted Sentry uses auth tokens)";
+      : !isSentryCloudUrl(parsed.sentryUrl) && SELF_HOSTED_URL_FLAG;
   return tokenFlag ? `${flag} and ${tokenFlag} cannot be combined.` : undefined;
 }
 
@@ -113,8 +136,8 @@ function validateTargetScope(parsed: ParsedConnectArgs): string | undefined {
   if (parsed.repo && !MONITOR_TARGETS.has(target)) {
     return "--repo is only valid for Sentry and Datadog connect.";
   }
-  if (parsed.disconnect && target !== "gitlab" && target !== "jira") {
-    return "--disconnect is only valid for the GitLab and Jira connect targets.";
+  if (parsed.disconnect && !DISCONNECT_TARGETS.has(target)) {
+    return "--disconnect is only valid for the GitLab, Jira and Sentry connect targets.";
   }
   if (target !== "sentry") {
     const sentryOnly = SENTRY_ONLY_FLAGS.find(([, isSet]) => isSet(parsed));

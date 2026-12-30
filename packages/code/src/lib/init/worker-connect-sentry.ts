@@ -7,7 +7,7 @@
 
 import { createDefaultSupabaseAuthConfig, requireAuthenticatedUser } from "@devintern/auth";
 
-import { OTHER_LOGIN_METHODS, shellQuote } from "../account/worker-pilot";
+import { shellQuote } from "../account/worker-pilot";
 import { resolveWizardPrompts } from "../cli/prompt-session";
 import { isSentryCloudUrl } from "../observability/sentry-auth";
 import {
@@ -18,8 +18,14 @@ import {
 import { authSessionPath, resolveRelayUrl } from "../relay/state";
 import type { ParsedConnectArgs } from "./worker-connect";
 import type { ConnectNextStep, ConnectTargetJson } from "./worker-connect-json";
-import { failMonitorConnect, resolveMonitorRepo } from "./worker-connect-monitor";
+import {
+  failMonitorConnect,
+  hasSentryEnvToken,
+  requireMonitorSignIn,
+  resolveMonitorRepo,
+} from "./worker-connect-monitor";
 import type { MonitorConnectContext } from "./worker-connect-monitor";
+import { disconnectSentry } from "./worker-connect-sentry-disconnect";
 import { logSentryMonitors, runSentryIntegrationSetup } from "./worker-sentry-integration";
 import type { SentryIntegrationResult } from "./worker-sentry-integration";
 import { runNonInteractiveSentrySetup } from "./worker-sentry-noninteractive";
@@ -206,27 +212,13 @@ function report(
     case "project_required":
       docs?.push(projectChoiceDocument(context, result.organization, result.projects));
       return 2;
-    case "not_signed_in": {
-      const command = `devintern worker login${context.workspaceSuffix} github --no-wait --json`;
-      console.error(
-        `❌ The Sentry integration needs your DevIntern sign-in: ${result.error}\n` +
-          `   Run \`devintern worker login${context.workspaceSuffix}\`, or use an auth token with --token.`,
-      );
-      docs?.push({
-        target: "sentry",
-        result: "action_required",
-        code: "not_signed_in",
+    case "not_signed_in":
+      return requireMonitorSignIn(context, {
         error: result.error,
-        nextSteps: [
-          {
-            id: "sign-in",
-            message: `Sign in first, then run connect again. Other methods: ${OTHER_LOGIN_METHODS}`,
-            command,
-          },
-        ],
+        message:
+          `The Sentry integration needs your DevIntern sign-in: ${result.error}\n` +
+          `   Run \`devintern worker login${context.workspaceSuffix}\`, or use an auth token with --token.`,
       });
-      return 2;
-    }
     case "failed":
       return failMonitorConnect(context, result);
   }
@@ -316,14 +308,19 @@ async function connectWithoutIntegration(
   return connectWithToken(context);
 }
 
-/** Add Sentry error-monitor projects through the integration or with an auth token. */
+/**
+ * Add Sentry error-monitor projects through the integration or with an auth
+ * token, or remove the integration's connection with `--disconnect`.
+ */
 export async function runSentryConnectTarget(context: MonitorConnectContext): Promise<number> {
   const { parsed, deps } = context;
+  // First: neither SENTRY_AUTH_TOKEN nor what the relay offers may change what this does.
+  if (parsed.disconnect) return disconnectSentry(context, accessTokenGetter(context));
   const integrationOnly =
     parsed.claim !== undefined || parsed.noWait || parsed.status || parsed.takeover;
   const wantsToken =
     parsed.token || parsed.envFile !== undefined || !isSentryCloudUrl(parsed.sentryUrl);
-  const envToken = Boolean((deps.env ?? process.env).SENTRY_AUTH_TOKEN?.trim());
+  const envToken = hasSentryEnvToken(context);
   const unknownRepo = parsed.repo && !context.config.repos.some((r) => r.name === parsed.repo);
   // The token flow reports a mistyped --repo before any question or relay request
   // (the integration flags check it themselves).

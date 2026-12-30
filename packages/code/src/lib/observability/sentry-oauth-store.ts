@@ -6,7 +6,7 @@
  * file lock and is persisted before the new token is used.
  */
 
-import { readFileSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 
 import {
   credentialFilePath,
@@ -100,19 +100,50 @@ function isInstallation(value: unknown): value is SentryInstallation {
   );
 }
 
-/** Every stored installation; empty when there is no readable file. */
-export function loadSentryInstallations(workspaceDir: string): SentryInstallation[] {
+/**
+ * The stored installations, and why the file cannot be trusted to list them
+ * all. A missing file has no problem. The problem never quotes the file.
+ */
+export function readSentryInstallations(workspaceDir: string): {
+  installations: SentryInstallation[];
+  problem?: { kind: "unreadable" | "invalid"; reason: string };
+} {
+  const invalid = (reason: string, installations: SentryInstallation[] = []) => ({
+    installations,
+    problem: { kind: "invalid" as const, reason },
+  });
+  let text: string;
   try {
-    const data = JSON.parse(readFileSync(sentryCredentialPath(workspaceDir), "utf8")) as {
-      version?: unknown;
-      installations?: unknown;
+    text = readFileSync(sentryCredentialPath(workspaceDir), "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+    if (code === "ENOENT") return { installations: [] };
+    return {
+      installations: [],
+      problem: { kind: "unreadable", reason: `it could not be read (${code})` },
     };
-    return data.version === 1 && Array.isArray(data.installations)
-      ? data.installations.filter(isInstallation)
-      : [];
-  } catch {
-    return [];
   }
+  let data: { version?: unknown; installations?: unknown } | null;
+  try {
+    data = JSON.parse(text) as typeof data;
+  } catch {
+    // The parser's message can quote the file, which holds tokens.
+    return invalid("it is not valid JSON");
+  }
+  if (data?.version !== 1 || !Array.isArray(data.installations)) {
+    return invalid("it is not in the expected format");
+  }
+  const entries: unknown[] = data.installations;
+  const installations = entries.filter(isInstallation);
+  const broken = entries.length - installations.length;
+  return broken === 0
+    ? { installations }
+    : invalid(`${broken} of its ${entries.length} entries cannot be used`, installations);
+}
+
+/** Every usable stored installation; empty when there is no readable file. */
+export function loadSentryInstallations(workspaceDir: string): SentryInstallation[] {
+  return readSentryInstallations(workspaceDir).installations;
 }
 
 /** The installation for an organization slug (case-insensitive). */
@@ -151,6 +182,32 @@ export async function saveSentryInstallation(
   await withLock(workspaceDir, async () =>
     writeInstallation(workspaceDir, { connectedAt: new Date().toISOString(), ...installation }),
   );
+}
+
+/**
+ * Delete one organization's entry once `disconnect` succeeded; the file goes
+ * with the last entry. Everything runs under the lock and on a fresh read, so a
+ * concurrent refresh can neither rotate the tokens meanwhile nor write the
+ * entry back. When `disconnect` throws, nothing is deleted.
+ *
+ * @param disconnect - Drops the connection at the relay
+ */
+export async function removeSentryInstallation(
+  workspaceDir: string,
+  chosen: SentryInstallation,
+  disconnect: (installation: SentryInstallation) => Promise<void>,
+): Promise<void> {
+  await withLock(workspaceDir, async () => {
+    // Connecting again while we waited may have replaced the installation id.
+    const current = findSentryInstallation(workspaceDir, chosen.orgSlug) ?? chosen;
+    await disconnect(current);
+    const installations = loadSentryInstallations(workspaceDir).filter(
+      (entry) => entry.installationId !== current.installationId,
+    );
+    const path = sentryCredentialPath(workspaceDir);
+    if (installations.length > 0) writeCredentialFile(path, { version: 1, installations });
+    else rmSync(path, { force: true });
+  });
 }
 
 /** An uninstall report; the installation id is the key, the org slug a fallback. */

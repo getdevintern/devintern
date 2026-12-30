@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { fetchWithRetry } from "./src/fetch-retry.ts";
 
 const originalFetch = globalThis.fetch;
@@ -275,5 +275,138 @@ describe("fetchWithRetry", () => {
       console.warn = originalWarn;
       console.log = originalLog;
     }
+  });
+});
+
+describe("fetchWithRetry Retry-After", () => {
+  const MAX_TIMER_MS = 2 ** 31 - 1;
+
+  /** Answer 429 with `header` once, then 200; timers are recorded and fire at once. */
+  async function run(
+    header: string | undefined,
+    options: NonNullable<Parameters<typeof fetchWithRetry>[2]> = {},
+  ) {
+    let requests = 0;
+    const waits: unknown[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      ms?: number,
+    ) => {
+      waits.push(ms);
+      return realSetTimeout(callback, 0);
+    }) as typeof setTimeout);
+    try {
+      const response = await fetchWithRetry(
+        "https://example.com/limited",
+        {},
+        {
+          baseDelay: 7,
+          jitter: false,
+          fetchImpl: (async () => {
+            requests++;
+            if (requests > 1) return new Response("ok");
+            return new Response("slow down", {
+              status: 429,
+              headers: header === undefined ? {} : { "Retry-After": header },
+            });
+          }) as unknown as typeof fetch,
+          ...options,
+        },
+      );
+      return { status: response.status, body: await response.text(), requests, waits };
+    } finally {
+      timer.mockRestore();
+    }
+  }
+
+  test("really waits for a header within the limit", async () => {
+    let requests = 0;
+    const startedAt = performance.now();
+    const response = await fetchWithRetry(
+      "https://example.com/limited",
+      {},
+      {
+        baseDelay: 1,
+        jitter: false,
+        maxRetryAfterMs: 100,
+        fetchImpl: (async () =>
+          ++requests > 1
+            ? new Response("ok")
+            : new Response("", {
+                status: 429,
+                headers: { "Retry-After": "0.05" },
+              })) as unknown as typeof fetch,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(45);
+  });
+
+  test.each([
+    ["0", 0],
+    ["2", 2_000],
+    ["60", 60_000],
+  ])("honors %s seconds, up to the default limit", async (header, wait) => {
+    // maxDelay limits only the computed backoff.
+    expect(await run(header, { maxDelay: 10 })).toMatchObject({
+      status: 200,
+      requests: 2,
+      waits: [wait],
+    });
+  });
+
+  test("honors an HTTP date within the limit", async () => {
+    const result = await run(new Date(Date.now() + 30_000).toUTCString());
+    expect(result).toMatchObject({ status: 200, requests: 2 });
+    expect(result.waits).toHaveLength(1);
+    // The header has whole seconds, so up to one is lost.
+    expect(result.waits[0]).toBeGreaterThan(25_000);
+    expect(result.waits[0]).toBeLessThanOrEqual(30_000);
+  });
+
+  test.each([
+    ["one second over the limit", "61"],
+    ["an hour", "3600"],
+    ["more than a timer can hold", "99999999"],
+    ["more than a number can hold", "9".repeat(400)],
+    ["a distant HTTP date", "Fri, 31 Dec 9999 23:59:59 GMT"],
+  ])("returns the response after one request for %s", async (_name, header) => {
+    expect(await run(header)).toEqual({
+      status: 429,
+      body: "slow down",
+      requests: 1,
+      waits: [],
+    });
+  });
+
+  test.each([
+    ["missing", undefined],
+    ["unparsable", "soon"],
+    ["number with trailing text", "5 minutes please"],
+    ["negative", "-5"],
+    ["negative that looks like a future year", "-2090"],
+    ["past HTTP date", "Wed, 21 Oct 2015 07:28:00 GMT"],
+  ])("falls back to the backoff: %s", async (_name, header) => {
+    expect(await run(header)).toMatchObject({ status: 200, requests: 2, waits: [7] });
+  });
+
+  test("maxRetryAfterMs changes the limit in both directions", async () => {
+    expect(await run("2", { maxRetryAfterMs: 1_000 })).toMatchObject({ status: 429, waits: [] });
+    expect(await run("120", { maxRetryAfterMs: 120_000 })).toMatchObject({
+      status: 200,
+      waits: [120_000],
+    });
+  });
+
+  test("no option starts a timer above the 32-bit limit", async () => {
+    expect(await run("99999999", { maxRetryAfterMs: Infinity })).toMatchObject({
+      status: 429,
+      requests: 1,
+      waits: [],
+    });
+    expect(await run(undefined, { baseDelay: MAX_TIMER_MS * 2, maxDelay: Infinity })).toMatchObject(
+      { status: 200, waits: [MAX_TIMER_MS] },
+    );
   });
 });

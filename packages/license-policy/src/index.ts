@@ -14,6 +14,12 @@ const POLAR_API_BASE = "https://api.polar.sh/v1";
  */
 export const POLAR_API_VERSION = "2026-10";
 
+/**
+ * Time limit for one license request, including reading the response. A server
+ * that accepts the connection and never answers then counts as unreachable.
+ */
+export const LICENSE_REQUEST_TIMEOUT_MS = 15_000;
+
 export const POLAR_ORGANIZATION_ID = "64a2bf56-c294-40f7-8971-39d32da0c254";
 
 /**
@@ -93,10 +99,32 @@ export interface ValidatedPolarKey {
  * Stateless and secretless: any runtime holding just the key can validate it.
  *
  * @param key - License key to validate (from `LICENSE_KEY` or CLI flag).
+ * @param options - `timeoutMs` replaces {@link LICENSE_REQUEST_TIMEOUT_MS}.
  * @returns Whether Polar granted the key, plus the benefit and customer ids when present.
- * @throws {Error} When Polar returns a non-404 HTTP error.
+ * @throws {Error} When Polar returns a non-404 HTTP error, or gives no complete
+ *   answer within the time limit.
  */
-export async function validatePolarLicenseKey(key: string): Promise<ValidatedPolarKey> {
+export async function validatePolarLicenseKey(
+  key: string,
+  options: { timeoutMs?: number } = {},
+): Promise<ValidatedPolarKey> {
+  const timeoutMs = options.timeoutMs ?? LICENSE_REQUEST_TIMEOUT_MS;
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    return await requestPolarValidation(key, signal);
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    throw new Error(`Polar license validation timed out after ${timeoutMs / 1000} seconds`, {
+      cause: error,
+    });
+  }
+}
+
+/** The request behind {@link validatePolarLicenseKey}; `signal` also covers the body. */
+async function requestPolarValidation(
+  key: string,
+  signal: AbortSignal,
+): Promise<ValidatedPolarKey> {
   const response = await fetch(`${POLAR_API_BASE}/customer-portal/license-keys/validate`, {
     method: "POST",
     headers: {
@@ -107,6 +135,7 @@ export async function validatePolarLicenseKey(key: string): Promise<ValidatedPol
       key,
       organization_id: POLAR_ORGANIZATION_ID,
     }),
+    signal,
   });
 
   if (response.status === 404) {

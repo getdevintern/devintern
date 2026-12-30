@@ -208,6 +208,8 @@ const ALLOWED_TEMP_LEFTOVERS = [
   /^node-compile-cache$/,
   // Created by the v8-compile-cache package in tools tests spawn (e.g. yarn 1).
   /^v8-compile-cache(?:-\d+)?$/,
+  // Lock directory of mise, when a tool that tests spawn (e.g. yarn) is a mise shim.
+  /^fslock$/,
 ];
 const tempLeftovers = readdirSync(runTempRoot).sort();
 const unexpectedLeftovers = tempLeftovers.filter(

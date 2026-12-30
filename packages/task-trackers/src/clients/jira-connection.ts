@@ -211,9 +211,10 @@ export class JiraConnection {
    * site's path on the gateway; redirects elsewhere (the media CDN) are
    * followed without them.
    *
+   * @param signal - Aborts the request and its retries.
    * @throws When the URL is not on the Jira site.
    */
-  async fetchFromSite(url: string): Promise<Response> {
+  async fetchFromSite(url: string, signal?: AbortSignal): Promise<Response> {
     const base = new URL(this.requestBase);
     // The gateway origin is shared by every Jira site, so OAuth also pins the cloud ID path.
     const isTrusted = (target: URL) =>
@@ -227,7 +228,8 @@ export class JiraConnection {
       apiUrl,
       { Authorization: await this.authHeader() },
       isTrusted,
-      fetchWithRetry,
+      (target, init) =>
+        fetchWithRetry(target, { ...init, signal }, { shouldRetry: () => !signal?.aborted }),
     );
   }
 }
