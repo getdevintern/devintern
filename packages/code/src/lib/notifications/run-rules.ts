@@ -38,6 +38,7 @@ import type { Database } from "bun:sqlite";
 
 import { findInjectedTaskOutputParent, listRunOutputs } from "../state/run-outputs";
 import type { TrackerIssueOutput } from "../state/run-outputs";
+import { dayLabel } from "./daily-groups";
 import { readAgentPrOutcome } from "./agent-pr-outcome";
 import type { AgentPrOutcome } from "./agent-pr-outcome";
 import { baseSyncExhaustedGroupKey } from "./base-sync";
@@ -462,15 +463,18 @@ function emitAutomationBroke(emitter: NotificationEmitter, db: Database, run: Ru
 function emitAutoMerged(emitter: NotificationEmitter, run: RunFacts, now: number): void {
   if (run.origin !== "auto_merge" || run.status !== "succeeded") return;
   const repo = run.repo ?? "unknown";
+  const day = localDay(now);
   emitter.emit({
     kind: "pr_auto_merged",
     severity: "normal",
-    groupKey: `pr_auto_merged:${repo}:${localDay(now)}`,
+    groupKey: `pr_auto_merged:${repo}:${day}`,
     runId: run.id,
     repo: run.repo,
     title: `Auto-merged ${prLabel(run)}`,
     groupTitle: (count) =>
-      count === 1 ? `Auto-merged ${prLabel(run)}` : `Auto-merged ${count} PRs in ${repo} today`,
+      count === 1
+        ? `Auto-merged ${prLabel(run)}`
+        : `Auto-merged ${count} PRs in ${repo} on ${dayLabel(day)}`,
     links: run.prUrl ? [{ label: prLabel(run), url: run.prUrl, runId: run.id }] : runLinks(run),
     appendLinks: true,
   });

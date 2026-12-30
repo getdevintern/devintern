@@ -10,6 +10,8 @@
  * for its key opens a fresh row.
  *
  * Mutes are persisted per group key: an emit for a muted key writes nothing.
+ * Muting a daily PR group stores its series (the key without the date), which
+ * covers that kind and repository on every day.
  */
 
 import type { Database } from "bun:sqlite";
@@ -23,6 +25,7 @@ import {
   requireString,
 } from "../state/row-parse";
 import type { RowRecord } from "../state/row-parse";
+import { dailySeriesKey } from "./daily-groups";
 import { NOTIFICATION_KINDS, NOTIFICATION_SEVERITIES } from "./types";
 import type {
   EmitResult,
@@ -208,11 +211,12 @@ export class NotificationStore {
     initNotificationSchema(db);
   }
 
-  /** Whether a group key is muted. */
+  /** Whether a group key is muted, by itself or through its daily series. */
   isMuted(groupKey: string): boolean {
     return (
-      this.db.query("SELECT 1 AS one FROM notification_mutes WHERE group_key = ?").get(groupKey) !==
-      null
+      this.db
+        .query("SELECT 1 AS one FROM notification_mutes WHERE group_key IN (?, ?)")
+        .get(groupKey, dailySeriesKey(groupKey) ?? groupKey) !== null
     );
   }
 
@@ -424,26 +428,63 @@ export class NotificationStore {
     ).changes;
   }
 
-  /** Mute a group: future emits are dropped and its open row is flagged muted. */
-  mute(groupKey: string): void {
+  /**
+   * Mute a group: future emits are dropped and its rows are flagged muted. A
+   * daily PR group mutes its whole series.
+   *
+   * @returns The stored mute key
+   */
+  mute(groupKey: string): string {
+    const key = dailySeriesKey(groupKey) ?? groupKey;
     this.db.transaction(() => {
       this.db.run(
         "INSERT INTO notification_mutes (group_key, muted_at) VALUES (?, ?) ON CONFLICT(group_key) DO NOTHING",
-        [groupKey, this.now()],
+        [key, this.now()],
       );
-      this.db.run("UPDATE notifications SET muted = 1 WHERE group_key = ?", [groupKey]);
+      this.refreshMutedFlags(key);
+    })();
+    return key;
+  }
+
+  /**
+   * Remove a mute. A dated daily key with no mute of its own removes the mute
+   * of its series.
+   *
+   * @returns Whether it was muted
+   */
+  unmute(groupKey: string): boolean {
+    return this.db.transaction(() => {
+      const remove = (key: string): boolean =>
+        this.db.run("DELETE FROM notification_mutes WHERE group_key = ?", [key]).changes > 0;
+      let key = groupKey;
+      let removed = remove(key);
+      const series = dailySeriesKey(groupKey);
+      if (!removed && series) {
+        key = series;
+        removed = remove(key);
+      }
+      this.refreshMutedFlags(key);
+      return removed;
     })();
   }
 
-  /** Unmute a group. @returns Whether it was muted */
-  unmute(groupKey: string): boolean {
-    return this.db.transaction(() => {
-      const { changes } = this.db.run("DELETE FROM notification_mutes WHERE group_key = ?", [
+  /** Recompute `muted` on the rows a mute key covers; another mute may still hold one. */
+  private refreshMutedFlags(key: string): void {
+    // The prefix narrows the scan; only an exact key or series match counts.
+    const rows = this.db
+      .query(
+        "SELECT DISTINCT group_key FROM notifications WHERE substr(group_key, 1, length(?)) = ?",
+      )
+      .all(key, key);
+    for (const value of rows) {
+      const row = parseRowObject(value, CONTEXT);
+      const groupKey = requireString(row, "group_key", CONTEXT);
+      if (groupKey !== key && dailySeriesKey(groupKey) !== key) continue;
+      this.db.run("UPDATE notifications SET muted = ? WHERE group_key = ?", [
+        this.isMuted(groupKey) ? 1 : 0,
         groupKey,
       ]);
-      this.db.run("UPDATE notifications SET muted = 0 WHERE group_key = ?", [groupKey]);
-      return changes > 0;
-    })();
+    }
   }
 
   listMutes(): NotificationMute[] {

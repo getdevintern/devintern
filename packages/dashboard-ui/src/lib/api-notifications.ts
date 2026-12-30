@@ -71,7 +71,23 @@ export const NOTIFICATIONS_URL = "/api/notifications";
 export const NOTIFICATION_UNREAD_URL = "/api/notifications/unread-count";
 export const NOTIFICATION_MUTES_URL = "/api/notifications/mutes";
 
-/** A muted group key. */
+/**
+ * What muting a daily PR row covers, in words. `key` is a stored series mute
+ * (`pr_opened:acme/web`) or a daily row's series; other keys give null.
+ */
+export function mutedSeriesLabel(key: string): string | null {
+  const match = /^(pr_opened|pr_auto_merged):(.+)$/.exec(key);
+  if (!match || /:\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+  return `PRs ${match[1] === "pr_opened" ? "opened" : "auto-merged"} in ${match[2]}`;
+}
+
+/** The series of a daily PR row, in words; null for every other row. */
+export function dailyRowSeriesLabel(groupKey: string): string | null {
+  const series = /^(.+):\d{4}-\d{2}-\d{2}$/.exec(groupKey)?.[1];
+  return series ? mutedSeriesLabel(series) : null;
+}
+
+/** A muted group key, or the series of a daily PR group. */
 export interface NotificationMute {
   groupKey: string;
   mutedAt: number;

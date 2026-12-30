@@ -253,8 +253,8 @@ export class DashboardNotifications {
   mute(rawBody: unknown): ApiResponse {
     const request = parseMuteRequest(rawBody);
     if (!request.ok) return badRequest(request.error);
-    this.write((store) => store.mute(request.value.groupKey));
-    const body: NotificationMuteResponse = { groupKey: request.value.groupKey, muted: true };
+    const groupKey = this.write((store) => store.mute(request.value.groupKey));
+    const body: NotificationMuteResponse = { groupKey, muted: true };
     return { status: 200, body };
   }
 

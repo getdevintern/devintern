@@ -15,6 +15,7 @@
 import type { Database } from "bun:sqlite";
 
 import { redactText } from "@devintern/utils";
+import { dayLabel } from "./daily-groups";
 import { NotificationEmitter, safely } from "./emitter";
 import { localDay, prSubject } from "./run-rules";
 import { refreshWorkSpawnedForPr } from "./work-spawned-refresh";
@@ -41,15 +42,16 @@ export interface OpenedPr {
 export function notifyPrOpened(db: Database, pr: OpenedPr, now: () => number = Date.now): void {
   safely("pr-opened", () => {
     const label = `${pr.repo}#${pr.number}`;
+    const day = localDay(now());
     new NotificationEmitter(db, now).emit({
       kind: "pr_opened",
       severity: "normal",
-      groupKey: `pr_opened:${pr.repo}:${localDay(now())}`,
+      groupKey: `pr_opened:${pr.repo}:${day}`,
       runId: pr.runId,
       repo: pr.repo,
       title: `Opened ${label}`,
       groupTitle: (count) =>
-        count === 1 ? `Opened ${label}` : `Opened ${count} PRs in ${pr.repo} today`,
+        count === 1 ? `Opened ${label}` : `Opened ${count} PRs in ${pr.repo} on ${dayLabel(day)}`,
       body: pr.taskKey ? `${label} for ${pr.taskKey}` : undefined,
       links: [
         {

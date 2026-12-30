@@ -460,7 +460,9 @@ cliTest(
         expect(rows[0], detail()).toMatchObject({
           id: opened.id,
           count: 2,
-          title: `Opened 2 PRs in ${FAKE_GITLAB_PROJECT_PATH} today`,
+          title: expect.stringMatching(
+            new RegExp(`^Opened 2 PRs in ${FAKE_GITLAB_PROJECT_PATH} on [A-Z][a-z]{2} \\d{1,2}$`),
+          ),
         });
         expect(
           agentPrs(w.dbPath).map((pr) => pr.web_url),

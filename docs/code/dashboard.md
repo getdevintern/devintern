@@ -83,7 +83,7 @@ Repeats of the same event share one row with a count such as **×88**, and the r
 
 - **Mark read** clears the unread state. **Mark all read** does it for every row.
 - **Resolve** closes a row you have dealt with. Rows also resolve on their own when the problem goes away, for example when a later run of the same task succeeds. Turn on **Show resolved** to see them again.
-- **Mute** hides this row and every future notification from the same cause, and stops their delivery to your notification channels. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
+- **Mute** hides this row and every future notification from the same cause, and stops their delivery to your notification channels. Muting a daily PR row covers that repository's opened (or auto-merged) PRs on every day, including later ones. Use it for a known, noisy problem you do not want to hear about. Muted groups are listed at the bottom of the inbox with **Unmute**.
 
 Open warnings from the [advisor](./advisor.md) share one row in **Needs you** and **All**, which leads to the **Advisor** section on **Overview**. It is not a notification: it does not count as unread, and it goes away when the findings are dismissed, marked as fixed, or resolved.
 
