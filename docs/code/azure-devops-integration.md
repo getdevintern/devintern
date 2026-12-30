@@ -13,7 +13,7 @@ tags: ["azure-devops", "devintern/code", "integration"]
 
 DevIntern Code reads an Azure DevOps work item (description, tags, attachments, comments, and linked parent/child/related items), checks that it is clear enough to implement, moves it through workflow states, runs your coding agent, opens a pull request, and posts the result back on the work item. HTML descriptions are converted to Markdown for the agent, and comments are posted back as HTML.
 
-Files on the work item's **Attachments** tab are downloaded for the agent. Images pasted into the description or a comment stay links.
+Files on the work item's **Attachments** tab are downloaded for the agent. Images pasted into the description or a comment stay links. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 

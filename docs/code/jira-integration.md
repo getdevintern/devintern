@@ -13,6 +13,8 @@ tags: ["jira", "devintern/code", "integration", "jira cloud"]
 
 DevIntern Code reads a Jira issue (description, human comments, attachments), checks that it is clear enough to implement, runs your coding agent, opens a pull request, and posts the result back as a Jira comment. It connects with **OAuth** (recommended) or an API token. Only Jira Cloud (`*.atlassian.net`) is supported; Jira Data Center and Server are not.
 
+Files attached to the issue or embedded in its text are downloaded for the agent. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
+
 ## Prerequisites
 
 - `@getdevintern/code` installed and a Git repository for your project

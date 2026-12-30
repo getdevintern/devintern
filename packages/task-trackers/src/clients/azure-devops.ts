@@ -11,6 +11,7 @@
  *   https://devblogs.microsoft.com/devops/markdown-support-arrives-for-work-items/
  */
 
+import { AttachmentBudget, fetchWithSignal } from "./attachment-download.ts";
 import { attachmentHttpError } from "./attachment-failure.ts";
 import { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";
 import type { PullRequestLink } from "./pull-request-link.ts";
@@ -745,11 +746,15 @@ export class AzureDevOpsClient {
    * Download an attachment URL (from work item relations) with PAT auth.
    *
    * @param url - Attachment content URL.
+   * @param budget - Limits shared by the downloads of a run.
    * @returns Attachment bytes.
    * @throws When the URL is outside the organization's hosts or the download
    *   fails.
    */
-  async downloadAttachment(url: string): Promise<ArrayBuffer> {
+  async downloadAttachment(
+    url: string,
+    budget: AttachmentBudget = new AttachmentBudget(),
+  ): Promise<ArrayBuffer> {
     const trusted = new Set([new URL(this.baseUrlValue).origin]);
     // Organizations are also served from their legacy `visualstudio.com` host.
     if (trusted.has("https://dev.azure.com")) {
@@ -760,15 +765,18 @@ export class AzureDevOpsClient {
     if (!isTrusted(new URL(url))) {
       throw new Error("Refusing to download an attachment from outside Azure DevOps");
     }
-    const response = await fetchWithPinnedAuth(
-      url,
-      { Authorization: `Basic ${this.auth}` },
-      isTrusted,
-    );
-    if (!response.ok) {
-      throw attachmentHttpError(response);
-    }
-    return response.arrayBuffer();
+    return budget.download(async (signal) => {
+      const response = await fetchWithPinnedAuth(
+        url,
+        { Authorization: `Basic ${this.auth}` },
+        isTrusted,
+        fetchWithSignal(signal),
+      );
+      if (!response.ok) {
+        throw attachmentHttpError(response);
+      }
+      return response;
+    });
   }
 
   /**

@@ -48,7 +48,7 @@ Batch runs accept familiar qualifiers, always scoped to `GITLAB_PROJECT`: `is:op
 devintern --query "is:open label:bug assignee:@me" --create-pr
 ```
 
-Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
+Uploads linked by full URL on your GitLab instance (`https://.../uploads/...`) in the issue description or comments are downloaded for the agent. This needs GitLab 17.4 or later, and only uploads of the configured project are downloaded. Relative `/uploads/...` links are not downloaded. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only; see [Story Points Estimation](./story-points-estimation.md).
 
 A merge request in the issue's own project starts with `Closes #123`, so GitLab links it to the issue and closes the issue when it is merged into the default branch. If the run finished only part of the issue, it says `Part of #123` and the issue stays open. For a merge or pull request anywhere else, DevIntern comments on the issue with the link and the issue stays open.
 
