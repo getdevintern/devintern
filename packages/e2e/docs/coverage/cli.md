@@ -50,7 +50,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `default`
-- Evidence: `tests/local/cli-allow-no-changes.test.ts` (`bun run --filter @devintern/e2e test`): no-op exits non-zero without the flag, 0 with it; `--no-git` no-op succeeds either way (flag irrelevant); no PR or push; offline Jira comment/status.
+- Evidence: `tests/local/cli-allow-no-changes.test.ts` (`bun run --filter @devintern/e2e test`): no-op exits non-zero without the flag, 0 with it; `--no-git` no-op succeeds either way (flag irrelevant); no PR or push; offline Jira comment/status; a fix round that reverts the implementation opens no PR (`noop` marker, no marker, no marker with the flag).
 - Missing: Live code-host parity. Observed (unconfirmed intent): a no-op leaves the tracker ticket in progress with no comment.
 - Last reviewed: 2026-11-17
 

@@ -59,13 +59,14 @@ import type { PipelineContext } from "../task/pipeline-registry";
 import { isHarnessDeferralError, throwIfProviderBlocked } from "./provider-block";
 import { buildRepairPrompt, verifyDependencies, verifyImplementation } from "./verify";
 import { withImplementationSummary } from "./implementation-summary";
-import {
-  noopOutcomeReason,
-  parseImplementationOutcome,
-  trimAfterFinalReport,
-} from "./implementation-outcome";
+import { trimAfterFinalReport } from "./implementation-outcome";
 import { DeliveryBriefing } from "./delivery-summary";
-import { resolveRunIdentity } from "../task/run-identity";
+import {
+  acceptAllowedNoChanges,
+  acceptReportedNoChangeOutcome,
+  finishNoChanges,
+  haltOnEmptyBranch,
+} from "./no-change-delivery";
 import { describeMissingStackBase, ensureStackBase } from "./stack-base-guard";
 import { isConfidentialTask } from "../task/confidential";
 import { neutralizeTaskCommits } from "../task/confidential-commits";
@@ -96,9 +97,8 @@ export interface DeliveryState extends PipelineContext {
   failedPlugin?: boolean;
   implementationStepSeen: boolean;
   /**
-   * Set when a delivery with nothing to commit was accepted: by
-   * `--allow-no-changes`, or by the agent's `noop`/`blocked` marker on an
-   * ad-hoc or automation run.
+   * Set when a delivery with nothing to commit, or whose commits cancel out,
+   * was accepted: by `--allow-no-changes` or by the agent's outcome marker.
    */
   noChanges: boolean;
   /** Set when the stacked base closed unmerged mid-run (see `stack-base-guard.ts`). */
@@ -303,49 +303,6 @@ async function commitsAheadOfTarget(ctx: FinalizeContext): Promise<number> {
 }
 
 /**
- * Whether this run may take the agent's own outcome marker as the reason a
- * delivery has nothing to commit: ad-hoc tasks (`devintern worker add`, origin
- * `local`) and scheduled or manual automation runs. Tracker-ticket runs are
- * deliberately excluded: a no-op there raises its own questions (ticket
- * transition, comment), so they still need `--allow-no-changes`.
- */
-function acceptsReportedNoChangeOutcome(): boolean {
-  const { origin } = resolveRunIdentity(process.env);
-  return origin === "local" || origin === "scheduled" || origin === "manual";
-}
-
-/**
- * Accept a delivery with nothing to commit on the agent's outcome marker.
- *
- * `noop` is a no-op (`noop: …` reason); `done` (goal met outside the repo) is a
- * plain success that stats count as shipped; `blocked` stops delivery so the run
- * escalates. No marker and `partial` still fail without `--allow-no-changes`.
- *
- * @returns True when the no-change delivery was accepted
- */
-function acceptReportedNoChangeOutcome(state: DeliveryState): boolean {
-  if (!acceptsReportedNoChangeOutcome()) return false;
-  const reported = parseImplementationOutcome(state.output);
-  if (reported?.status === "noop") {
-    state.noChanges = true;
-    const reason = noopOutcomeReason(reported);
-    if (runContext.activeTaskContext) runContext.activeTaskContext.noopDeliveryReason = reason;
-    console.log(
-      `✅ The agent reported nothing to change; recording a successful no-op (${reason})`,
-    );
-    return true;
-  }
-  if (reported?.status !== "done" && reported?.status !== "blocked") return false;
-  state.noChanges = true;
-  console.log(
-    reported.status === "done"
-      ? "✅ The agent reported the goal met without repository changes"
-      : "🛑 The agent reported the goal as blocked and made no changes",
-  );
-  return true;
-}
-
-/**
  * Give WIP commits saved by a stopped run the implementation message, before
  * verify and auto-review record the head. `HEAD` moving here is not the agent
  * committing, so an untouched pre-run baseline moves with it.
@@ -446,14 +403,7 @@ async function commitImplementationChanges(state: DeliveryState): Promise<boolea
     }
   }
 
-  if (noChanges && acceptReportedNoChangeOutcome(state)) return true;
-
-  if (outcome.result.message === "No changes to commit" && ctx.allowNoChanges) {
-    // Recurring jobs can legitimately decide there is nothing to do. Record
-    // the delivery as a successful no-op so the run does not fail merely
-    // because there is no commit to publish.
-    state.noChanges = true;
-    console.log("✅ No changes were required; treating the run as a successful no-op");
+  if (noChanges && (acceptReportedNoChangeOutcome(state) || acceptAllowedNoChanges(state))) {
     return true;
   }
 
@@ -583,6 +533,8 @@ export async function publishImplementation(state: DeliveryState): Promise<TaskS
   const ctx = state.context;
   const { taskKey, taskSummary } = ctx;
   if (!(ctx.enableGit && taskKey && taskSummary)) return;
+  const empty = await haltOnEmptyBranch(state);
+  if (empty) return empty;
   if (isTrialRun()) return finishTrialDelivery(state);
   if (ctx.createPr && ctx.task) {
     // The briefing carries the final outcome: auto-review can have resolved a blocker.
@@ -652,7 +604,11 @@ async function repairImplementation(state: DeliveryState, step: StepAgentOptions
   if (!(await commitImplementation(state))) {
     return { kind: "halt" as const, reason: "Verification repairs were not committed" };
   }
-  return;
+  if (state.noChanges) return finishNoChanges(state);
+  // An accepted no-op needs no second verification. An unexplained empty
+  // branch goes back to it: the next round may restore the work.
+  const empty = await haltOnEmptyBranch(state);
+  return empty?.haltKind === "noop" ? empty : undefined;
 }
 
 const commitStep: TaskStep<DeliveryState> = {
@@ -669,14 +625,8 @@ const commitStep: TaskStep<DeliveryState> = {
           : "Implementation was not committed",
       };
     }
-    if (state.noChanges) {
-      // Nothing to commit means there is also nothing to verify, review, or
-      // publish. Stop the delivery pipeline as a completed no-op. The ticket
-      // still gets the summary the agent's prompt promised it.
-      if (willPostTicketComment(state.context)) await postDeliverySummary(state.context, state);
-      return { kind: "halt", reason: "No changes were required", haltKind: "noop" };
-    }
-    return;
+    if (state.noChanges) return finishNoChanges(state);
+    return haltOnEmptyBranch(state);
   },
 };
 
