@@ -98,6 +98,8 @@ export {
   attachmentHttpError,
   warnAttachmentFailed,
 } from "./attachment-failure.ts";
+export { AttachmentBudget, fetchWithSignal } from "./attachment-download.ts";
+export type { AttachmentLimits } from "./attachment-download.ts";
 export { uniqueAttachmentTarget } from "./attachment-target.ts";
 export { mimeTypeFromFilename } from "./mime.ts";
 export { fetchWithPinnedAuth } from "./fetch-with-pinned-auth.ts";

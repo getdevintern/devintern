@@ -2,7 +2,8 @@
  * Download a task's attachments before the agent runs.
  */
 
-import { attachmentFailureReason } from "@devintern/task-trackers";
+import { AttachmentBudget, attachmentFailureReason } from "@devintern/task-trackers";
+import type { AttachmentLimits } from "@devintern/task-trackers";
 import type { DetailedRelatedIssue, FormattedTaskDetails } from "../../types/task-tracker";
 import type { TaskTrackerClient } from "../trackers/client";
 
@@ -20,6 +21,9 @@ function scannableBody(rendered: string | undefined, raw: unknown): string {
  * and related issues. A failure to read the direct attachments is reported, and
  * the run goes on without them.
  *
+ * All downloads share one budget: a file that passes a size or time limit is
+ * reported and skipped.
+ *
  * Fills in `taskDetails.attachments` for trackers that list them separately.
  *
  * @returns Map of downloaded attachments to their local paths.
@@ -30,8 +34,11 @@ export async function downloadTaskAttachments(input: {
   taskDetails: FormattedTaskDetails;
   relatedIssues: DetailedRelatedIssue[];
   attachmentDir: string;
+  /** Replaces the default limits (tests). */
+  limits?: Partial<AttachmentLimits>;
 }): Promise<Map<string, string>> {
   const { tracker, taskKey, taskDetails, relatedIssues, attachmentDir } = input;
+  const budget = new AttachmentBudget(input.limits);
 
   let attachmentMap = new Map<string, string>();
   try {
@@ -40,7 +47,7 @@ export async function downloadTaskAttachments(input: {
     }
     if (taskDetails.attachments.length > 0) {
       console.log(`\n📎 Downloading ${taskDetails.attachments.length} direct attachments...`);
-      attachmentMap = await tracker.downloadAttachments(taskKey, attachmentDir);
+      attachmentMap = await tracker.downloadAttachments(taskKey, attachmentDir, budget);
     }
   } catch (error) {
     console.warn(
@@ -61,6 +68,7 @@ export async function downloadTaskAttachments(input: {
       content,
       attachmentDir,
       attachmentMap,
+      budget,
     );
   }
 

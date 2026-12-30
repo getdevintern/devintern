@@ -11,6 +11,7 @@
 
 import { AzureDevOpsClient } from "@devintern/task-trackers";
 import type {
+  AttachmentBudget,
   AzureDevOpsComment,
   AzureDevOpsWorkItemDetail,
   PullRequestLink,
@@ -339,16 +340,21 @@ export class AzureDevOpsTaskTrackerClient implements TaskTrackerClient {
   // ------------------------------------------------------------------
 
   /** @returns Map of attachment URL to local file path. */
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
     const workItem = await this.azureClient.getWorkItemDetail(taskKey);
     return saveAttachments(
       attachedFiles(workItem).map(({ id, filename, content }) => ({
         id,
         link: content,
         names: [filename, id],
-        read: () => this.azureClient.downloadAttachment(content),
+        read: (limits) => this.azureClient.downloadAttachment(content, limits),
       })),
       outputDir,
+      budget,
     );
   }
 

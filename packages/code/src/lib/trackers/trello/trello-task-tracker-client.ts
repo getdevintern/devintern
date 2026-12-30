@@ -7,6 +7,7 @@
 
 import { TrelloClient } from "@devintern/task-trackers";
 import type {
+  AttachmentBudget,
   PullRequestLink,
   TrelloAction,
   TrelloAttachment,
@@ -224,7 +225,11 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
   }
 
   /** @returns Map of attachment URL to local file path. */
-  async downloadAttachments(taskKey: string, outputDir: string): Promise<Map<string, string>> {
+  async downloadAttachments(
+    taskKey: string,
+    outputDir: string,
+    budget?: AttachmentBudget,
+  ): Promise<Map<string, string>> {
     const uploads = await this.fetchUploads(taskKey);
     return saveAttachments(
       uploads.map(({ id, url, name, fileName }) => ({
@@ -232,9 +237,10 @@ export class TrelloTaskTrackerClient implements TaskTrackerClient {
         link: url,
         // A renamed attachment often loses its extension; `fileName` keeps it.
         names: [fileName, name, id],
-        read: () => this.trelloClient.downloadAttachment(url),
+        read: (limits) => this.trelloClient.downloadAttachment(url, limits),
       })),
       outputDir,
+      budget,
     );
   }
 

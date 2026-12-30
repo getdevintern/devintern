@@ -12,7 +12,7 @@ dateModified: 2026-11-18
 
 DevIntern Code reads a Trello card (description, labels, attachments, comments), checks that it is clear enough to implement, moves it between lists, runs your coding agent, opens a pull request, and posts the result back on the card.
 
-Files uploaded to the card are downloaded for the agent. Attached links are not.
+Files uploaded to the card are downloaded for the agent. Attached links are not. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 

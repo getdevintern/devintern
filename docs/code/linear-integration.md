@@ -13,7 +13,7 @@ tags: ["linear", "devintern/code", "integration"]
 
 DevIntern Code reads a Linear issue (description, labels, attachments, comments), checks that it is clear enough to implement, moves it through your workflow states, runs your coding agent, opens a pull request, and posts the result back on the issue.
 
-Files uploaded to Linear, whether attached to the issue or embedded in its description or comments, are downloaded for the agent. Other attachment links, such as designs or pull requests, are not downloaded.
+Files uploaded to Linear, whether attached to the issue or embedded in its description or comments, are downloaded for the agent. Other attachment links, such as designs or pull requests, are not downloaded. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 

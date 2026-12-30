@@ -13,7 +13,7 @@ tags: ["asana", "devintern/code", "integration"]
 
 DevIntern Code reads an Asana task (notes, tags, attachments, comments), checks that it is clear enough to implement, moves it between project sections, runs your coding agent, opens a pull request, and posts the result back as a task comment.
 
-Files attached to the task are downloaded for the agent. Attached links are not, and neither are files on services that offer Asana no download, such as Box.
+Files attached to the task are downloaded for the agent. Attached links are not, and neither are files on services that offer Asana no download, such as Box. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning.
 
 ## Prerequisites
 

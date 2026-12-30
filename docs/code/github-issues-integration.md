@@ -48,7 +48,7 @@ Batch runs use [GitHub search qualifiers](https://docs.github.com/en/search-gith
 devintern --query "is:open label:bug" --create-pr
 ```
 
-Files uploaded to GitHub and embedded in the issue description or comments are downloaded for the agent; if a download fails, the agent gets the original link. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
+Files uploaded to GitHub and embedded in the issue description or comments are downloaded for the agent; if a download fails, the agent gets the original link. Files over 100 MB, beyond 500 MB in total per run, or not downloaded within 5 minutes are skipped with a warning. Use `--skip-clarity-check` to skip the feasibility check and `--skip-comments` to skip comments and label changes. `--estimate` posts a comment only (GitHub has no estimate field); see [Story Points Estimation](./story-points-estimation.md).
 
 ## Merging closes the issue
 
