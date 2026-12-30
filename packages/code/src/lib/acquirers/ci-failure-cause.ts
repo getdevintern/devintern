@@ -22,7 +22,11 @@ const CAUSE_PATTERNS = [
   // Failed tests: bun, jest/vitest, go, pytest, mocha.
   /^\s*\(fail\)/,
   /^\s*[✕✗✘✖×⨯]\s/,
-  /^\s*● (?!Console$)/,
+  // A Jest title has one space after the bullet. Two mark the Next.js route
+  // legend and Jest's open handles. Its warnings and console dump fail nothing.
+  /^\s*● (?!\s|Console$|(Validation|Deprecation) Warning:|Invalid source map:)/,
+  // The exceptions with two spaces, which do fail the run.
+  /^\s*●  (Cannot log after tests are done|process\.exit called with)/,
   /^\s*(--- FAIL:|FAIL(ED)?\s)/,
   /^=== FAIL: /, // gotestsum
   /^test .+ \.\.\. FAILED$/, // cargo
@@ -56,6 +60,9 @@ const GENERIC_PATTERNS = [
   /^=== FAIL: \S+(\s+\(re-run \d+\))?$/,
   // Jest's crashed suite; the error under it is what identifies it.
   /^\s*● Test suite failed to run$/,
+  // Jest titles that unrelated failures share.
+  /^\s*● ((Reporter )?Validation Error|Unrecognized CLI Parameters?|Multiple configurations found|Invalid [a-z ]+ (value|module)):$/,
+  /^\s*●  (Cannot log after tests are done|process\.exit called with)/,
   // ESLint's total, and cargo's closing lines.
   /^\s*[✗✘✖×⨯]\s+# problems/,
   /^error: (test|doctest|test run) failed\b/,

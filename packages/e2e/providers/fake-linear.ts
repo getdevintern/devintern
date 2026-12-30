@@ -815,8 +815,9 @@ export class FakeLinearTracker implements TrackerFixture {
       matched: [],
     };
     this.searchRequests.push(request);
-    request.failure = this.searchFailures.for(variables.filter);
-    if (request.failure) return linearSearchFailure(request.failure);
+    const failure = this.searchFailures.for(variables.filter);
+    request.failure = failure?.kind;
+    if (failure) return linearSearchFailure(failure);
     const rejection = this.searchRejections.find(JSON.stringify(variables.filter) ?? "");
     if (rejection) return linearValidationError(rejection);
     const matcher = compileIssueFilter(variables.filter, this.filterContext());

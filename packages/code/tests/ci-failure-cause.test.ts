@@ -257,6 +257,46 @@ describe("compareFailureCauses", () => {
     expect(compareFailureCauses([], [])).toBe("unsure");
   });
 
+  const exit = "##[error]Process completed with exit code 1.";
+  const BUNDLE = "Bundle size exceeds limit by 12 kB";
+  const SECRET = "Deploy step: missing secret FOO";
+  const notices = [
+    ["the Next.js legend", "●  (SSG)     prerendered as static HTML (uses getStaticProps)"],
+    ["a Jest validation warning", "● Validation Warning:"],
+    ["a Jest deprecation warning", "● Deprecation Warning:"],
+    ["a Jest source map warning", "● Invalid source map:"],
+    ["a Jest open handle", "  ●  TCPSERVERWRAP"],
+  ];
+
+  test.each(notices)("%s never identifies a failure", (_name, notice) => {
+    expect(compare(`${notice}\n${BUNDLE}\n${exit}`, `${notice}\n${SECRET}\n${exit}`)).toBe(
+      "unsure",
+    );
+  });
+
+  test.each(notices)("beside %s, the real cause alone decides", (_name, notice) => {
+    const real = "  ● math › adds";
+    expect(compare(`${notice}\n${real}`, real)).toBe("same");
+    expect(compare(`${notice}\n${real}`, `${notice}\n  ● math › own`)).toBe("different");
+  });
+
+  test.each([
+    "● Validation Error:",
+    "● Reporter Validation Error:",
+    "● Unrecognized CLI Parameter:",
+    "● Multiple configurations found:",
+    "● Invalid transformer module:",
+    "  ●  Cannot log after tests are done. Did you forget to wait for something async in your test?",
+    '  ●  process.exit called with "1"',
+  ])("a Jest error title shared by unrelated failures is never a match alone: %s", (title) => {
+    expect(compare(`${title}\n${BUNDLE}`, `${title}\n${SECRET}`)).toBe("unsure");
+    expect(compare(`(fail) a > b\n${title}`, "(fail) a > b")).toBe("different");
+  });
+
+  test("a top-level Jest test name identifies a failure", () => {
+    expect(compare("  ● adds numbers", "  ● adds numbers")).toBe("same");
+  });
+
   test("the failed jobs must be the same ones", () => {
     const fail = "(fail) a > b";
     expect(compareFailureCauses(job(fail, "linux"), job(fail, "mac"))).toBe("different");

@@ -27,7 +27,9 @@
  * {@link failCommitStatus} and {@link failWorkflowRun}; it serves the combined
  * status, `actions/runs?head_sha=`, `actions/runs/:id/jobs` and
  * `actions/jobs/:id/logs` for a SHA the test marked, with an ETag the client
- * can revalidate (`If-None-Match` answers 304). With {@link canRerunJobs}, `POST
+ * can revalidate (`If-None-Match` answers 304). A run with a `notStartedReason`
+ * serves its job as GitHub does for a job it refused to start, with the reason
+ * in `check-runs/:id/annotations`. With {@link canRerunJobs}, `POST
  * .../actions/runs/:id/rerun-failed-jobs` starts the next attempt of the same
  * run id, which {@link finishRerun} ends; otherwise it answers 403. Every other SHA falls through
  * to the base fake (no statuses, green check run). With
@@ -82,6 +84,8 @@ export interface FakeWorkflowRun {
   attempt: number;
   /** `null` while a re-run is in progress. */
   conclusion: "failure" | "success" | null;
+  /** GitHub refused to start the job, for this reason: no runner, no steps, no log. */
+  notStartedReason?: string;
 }
 
 /** A failing legacy commit status on a head SHA. */
@@ -618,9 +622,26 @@ export class FakeGitHubWorkerPulls extends FakeGitHubPulls {
       return Response.json({
         total_count: run ? 1 : 0,
         jobs: run
-          ? [{ id: run.jobId, name: run.jobName, status: "completed", conclusion: "failure" }]
+          ? [
+              {
+                id: run.jobId,
+                name: run.jobName,
+                status: "completed",
+                conclusion: "failure",
+                ...(run.notStartedReason === undefined
+                  ? { runner_id: 1, runner_name: "e2e", steps: [{ name: "test", number: 1 }] }
+                  : { runner_id: 0, runner_name: "" }),
+              },
+            ]
           : [],
       });
+    }
+    const annotations = /^\/check-runs\/(\d+)\/annotations$/.exec(rest);
+    if (annotations) {
+      const reason = all.find((r) => r.jobId === Number(annotations[1]))?.notStartedReason;
+      return Response.json(
+        reason === undefined ? [] : [{ annotation_level: "failure", message: reason }],
+      );
     }
     const logs = /^\/actions\/jobs\/(\d+)\/logs$/.exec(rest);
     if (logs) {

@@ -5,6 +5,7 @@ import type {
   CiConditionalResult,
   CiObservation,
   CiFailure as PendingFailure,
+  UnstartedJobsReader,
 } from "../ci-provider";
 export interface PolledCiPr {
   /** Optional/untrusted: a payload can omit state or report an unknown value. */
@@ -65,6 +66,8 @@ export interface CiFailureWatcherGitHub {
   rerunFailedJobs?(repo: string, runId: number): Promise<void>;
   /** CI of the base branch, to recognize failures the PR inherited. */
   baseBranch?: BaseBranchCiReader;
+  /** Failed jobs GitHub never started. */
+  unstartedJobs?: UnstartedJobsReader;
   /** Best-effort escalation comment on the PR conversation. */
   postComment(repo: string, prNumber: number, body: string): Promise<void>;
 }
@@ -191,6 +194,7 @@ export function createGitHubCiProvider(client: CiFailureWatcherGitHub): CiProvid
     fetchFailingJobLogs: (repo, sha) => client.fetchFailingJobLogs(repo, sha),
     ...(rerunFailedJobs ? { rerunFailedJobs } : {}),
     ...(client.baseBranch ? { baseBranch: client.baseBranch } : {}),
+    ...(client.unstartedJobs ? { unstartedJobs: client.unstartedJobs } : {}),
     postComment: (repo, number, body) => client.postComment(repo, number, body),
   };
 }

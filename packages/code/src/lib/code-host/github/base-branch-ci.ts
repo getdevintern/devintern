@@ -14,9 +14,9 @@ type ActionsClient = Pick<
 /** Failed jobs compared per run; a run with more is not judged. */
 const MAX_FAILED_JOBS = 5;
 /** Jobs GitHub returns per page; a full page may hide further failed jobs. */
-const JOBS_PAGE_SIZE = 100;
+export const JOBS_PAGE_SIZE = 100;
 
-const isFailure = (conclusion: string | null) =>
+export const isFailure = (conclusion: string | null) =>
   conclusion === "failure" || conclusion === "timed_out";
 
 /** The latest run of each workflow; cancelled and skipped runs say nothing. */

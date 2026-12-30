@@ -11,6 +11,7 @@ import { createGitHubCiProvider } from "../code-host/github/ci-provider";
 import { isGitHubNotFound } from "../code-host/github/github-errors";
 import { rerunFailedWorkflowJobs } from "../code-host/github/rerun-jobs";
 import type { WorkflowRunSummary } from "../code-host/github/reviews-types";
+import { createUnstartedJobsReader } from "../code-host/github/unstarted-jobs";
 import type { ConditionalResult } from "../review/agent-pr-reconciler";
 import type { FleetGitHubClientResolver } from "./fleet-github-access";
 import { branchHeadShaFetcher, fetchPrReviews } from "./fleet-mention-github";
@@ -113,6 +114,7 @@ export function buildFleetCiProvider(gh: FleetGitHubClientResolver): CiProvider 
     rerunFailedJobs: (repo, runId) =>
       rerunFailedWorkflowJobs(gh(repo), ownerOf(repo), nameOf(repo), runId),
     baseBranch: createBaseBranchCiReader(gh, branchHeadShaFetcher(gh, isGitHubNotFound)),
+    unstartedJobs: createUnstartedJobsReader(gh),
     postComment: (repo, n, body) =>
       gh(repo).postPullRequestComment(ownerOf(repo), nameOf(repo), n, body),
   });

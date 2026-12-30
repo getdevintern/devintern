@@ -1,7 +1,8 @@
 /**
  * Proves what the built CLI's automation license gate does with a `LICENSE_KEY`
  * when the license services answer: granted, revoked, unknown, wrong product,
- * the devintern.com fallback, and the 72-hour offline grace cache. The denial
+ * the devintern.com fallback, and the 72-hour offline grace cache, also when a
+ * service accepts a request and never finishes answering it. The denial
  * paths with every service unreachable are in `services-license-gate.test.ts`.
  *
  * `DEVINTERN_SKIP_LICENSE_CHECK` is removed, `CI=1` makes each task run count
@@ -337,6 +338,48 @@ test.skipIf(skip).each([
       expect(await run.remoteSha(expired.head)).toBeUndefined();
       expect(await run.git("branch", "--list", expired.head)).toBe("");
       expectKeyNotLeaked(run, denied);
+    });
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+// The two stall tests wait out the product's real 15 s limit on each request.
+
+test.skipIf(skip)(
+  "when Polar stalls halfway through its answer, a grant from devintern.com opens the gate",
+  async () => {
+    await withLicensedRun(async ({ run, license, cachePath }) => {
+      await license.answer("polar", { kind: "stall", afterHeaders: true });
+      await license.answer("website", GRANTED);
+      const result = await runCli(run);
+      await expectTaskRan(run, result);
+      expect(result.stdout).toContain("✅ License key is valid.");
+      expect(askedServices(license)).toEqual(["polar 0", "website 200"]);
+      expect(readCache(cachePath).entitlementSource).toBe("solo-automation");
+    });
+  },
+  AGENT_TEST_TIMEOUT_MS,
+);
+
+test.skipIf(skip)(
+  "when both services never answer, a cached entitlement runs the task",
+  async () => {
+    await withLicensedRun(async ({ run, license, cachePath }) => {
+      await license.answer("polar", { kind: "stall" });
+      await license.answer("website", { kind: "stall" });
+      seedCache(cachePath);
+      const cached = ageCache(cachePath, 71);
+      const result = await runCli(run);
+      await expectTaskRan(run, result);
+      expect(result.stderr).toContain(
+        "License server unreachable (Polar license validation timed out after 15 seconds; " +
+          "Request to https://devintern.com timed out after 15 seconds",
+      );
+      expect(result.stderr).toContain(
+        `Using cached entitlement from ${cached.checkedAt.slice(0, 10)}; `,
+      );
+      expect(askedServices(license)).toEqual(["polar 0", "website 0"]);
+      expect(readCache(cachePath)).toEqual(cached);
     });
   },
   AGENT_TEST_TIMEOUT_MS,

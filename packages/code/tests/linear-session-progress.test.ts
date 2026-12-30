@@ -213,6 +213,7 @@ describe("plan and progress of a delegated run", () => {
       context: {
         enableGit: true,
         createPr: true,
+        prTargetBranch: "no-such-base",
         taskKey: "DAN-7",
         taskSummary: "Add export",
         task: {},

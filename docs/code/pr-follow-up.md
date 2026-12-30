@@ -273,6 +273,8 @@ When a GitHub Actions check fails on the base branch for the same reason, the wo
 
 If the base branch is still running that check, the repair waits for its result for up to 15 minutes. The worker repairs the PR as usual when the base passes, when the PR has a failure of its own, or when it cannot read or compare the two results. With `conflict_resolution = "disabled"` it does not merge the base, so it repairs the PR once the base passes. GitLab MRs are always repaired without this check.
 
+When GitHub never started the failed jobs (for example, because of a failed payment or a spending limit), the worker does not start a repair or use an attempt. It comments once per commit, with GitHub's reason when the credential can read it (optional **Checks: Read** permission); fix the cause and re-run the checks.
+
 A fine-grained token (or a customer-owned App) needs **Actions: Read** and **Commit statuses: Read** in addition to the normal PR and contents permissions. **Actions: Write** is optional and only used to re-run failed jobs; without it, the worker hands such PRs to you right away. If you add these permissions to an existing GitHub App installation, re-approve the installation. CI providers that only publish check runs are not watched unless they also publish a commit status. A missing or rejected credential is logged once per hour per repository, and repair resumes once access works again.
 
 ## Mention the bot on any PR

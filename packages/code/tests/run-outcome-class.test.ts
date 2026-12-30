@@ -402,7 +402,14 @@ describe("classifying the current run", () => {
       const state = {
         hookValidated: true,
         output: "",
-        context: { enableGit: true, taskKey: "P-1", taskSummary: "s", createPr: true, task: {} },
+        context: {
+          enableGit: true,
+          taskKey: "P-1",
+          taskSummary: "s",
+          createPr: true,
+          prTargetBranch: "no-such-base",
+          task: {},
+        },
         helpers: { pushWithHookRetry: async () => ({ success: false, result }) },
       } as unknown as DeliveryState;
       const step = await publishImplementation(state);
@@ -500,6 +507,7 @@ function publishDelivery(dir: string, verifiedSha: string): unknown {
         taskKey: "P-PUBLISH",
         taskSummary: "s",
         createPr: true,
+        prTargetBranch: "no-such-base",
         task: {},
       },
       helpers: {

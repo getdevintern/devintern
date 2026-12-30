@@ -18,7 +18,7 @@ implement → commit → auto-review → finalize
 - `implement` runs the coding agent and writes an implementation summary.
 - `commit` stages and commits the work, asking the agent to fix failing git hooks.
 - `auto-review` reviews the committed diff and applies fixes (only with `--auto-review`).
-- `finalize` pushes the branch, posts the summary to the task, and opens the pull request (only with `--create-pr`).
+- `finalize` pushes the branch, posts the summary to the task, and opens the pull request (only with `--create-pr`). It opens none when the branch ends with [no net change](./automations.md#allowing-a-no-op-run).
 
 Branch preparation, the feasibility check, and the In Progress transition happen before the pipeline. To change it, point a workspace at a standalone pipeline file (`pipeline_file`). To write your own TypeScript steps, see [Writing pipeline plugin steps](./pipeline-plugins.md).
 

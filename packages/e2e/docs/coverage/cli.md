@@ -50,7 +50,7 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 
 - Surface: `devintern` command surface
 - Status: `default`
-- Evidence: `tests/local/cli-allow-no-changes.test.ts` (`bun run --filter @devintern/e2e test`): no-op exits non-zero without the flag, 0 with it; `--no-git` no-op succeeds either way (flag irrelevant); no PR or push; offline Jira comment/status.
+- Evidence: `tests/local/cli-allow-no-changes.test.ts` (`bun run --filter @devintern/e2e test`): no-op exits non-zero without the flag, 0 with it; `--no-git` no-op succeeds either way (flag irrelevant); no PR or push; offline Jira comment/status; a fix round that reverts the implementation opens no PR (`noop` marker, no marker, no marker with the flag).
 - Missing: Live code-host parity. Observed (unconfirmed intent): a no-op leaves the tracker ticket in progress with no comment.
 - Last reviewed: 2026-11-17
 
@@ -263,6 +263,22 @@ Status values are defined in the [coverage index](../coverage-matrix.md#status-l
 - Missing: `DEVINTERN_HARNESS_LOG_RETENTION_DAYS` and `DEVINTERN_HARNESS_LOG_MAX_TOTAL_MB`; transcripts of failed or timed-out runs; worker tasks. Stub agent with plain output only, so live CLI event output is unproven. Observed (unconfirmed intent): the file limit is applied before the run adds its own transcript, so a limit of 2 leaves 3; any `.log` file in the directory counts as a transcript and can be removed (both checked by hand, not asserted).
 - Last reviewed: 2026-12-27
 
+### `e2e-cli-pre-push-repair-failed-turn-rewind`
+
+- Surface: one-shot `devintern <task> --create-pr`, real `pre-push` hook, `--hook-retries`
+- Status: `default`
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test --timeout 30000 tests/local/cli-hook-retries.test.ts`): with `--hook-retries 1`, a repair turn that resets the branch to before the implementation and exits 1 is not accepted, although the hook would now pass; non-zero exit, a `failed` run, no remote branch, no PR, and no claim that the agent committed its work
+- Missing: A rewind on a resumed branch that is already published; a turn that rewinds and exits 0; a rewind with turns left in the budget; a turn that times out. Stub agent and offline GitHub fake only, so live behavior is unproven.
+- Last reviewed: 2026-12-30
+
+### `e2e-cli-pre-push-repair-failed-turn-committed`
+
+- Surface: one-shot `devintern <task> --create-pr`, real `pre-push` hook, `--hook-retries`
+- Status: `default`
+- Evidence: `tests/local/cli-hook-retries.test.ts` (`cd packages/e2e && bun test --timeout 30000 tests/local/cli-hook-retries.test.ts`): with `--hook-retries 1`, a repair turn that commits its fix and exits 1 is delivered with no second turn, the fixed greeting at the remote tip and one PR; the same fix left uncommitted is not delivered
+- Missing: A fix that amends the implementation commit instead of adding one; a failed turn whose commit the hook still rejects; a turn that times out after committing; exit codes 130 and 143 and signals. Stub agent and offline GitHub fake only, so live behavior is unproven.
+- Last reviewed: 2026-12-30
+
 ## Backlog
 
 Priority numbers are the global ranking from the
@@ -341,6 +357,13 @@ next validation fails again until `--hook-retries 2` is used up. A hook that
 never passes runs with 0 retries, with 3 and an agent that changes a file each
 turn (all 3 are used), and with 3 and an agent that changes nothing (1 is used). Every failing case checks that the work was
 committed locally while the remote has no task branch and no PR was requested.
+
+Three more `pre-push` scenarios make the repair turn itself fail:
+`E2E_HOOK_FIX_EXIT=1` sets its exit code after any `E2E_HOOK_FIX` outcome, and
+the budget is one turn. `fix-commit` is delivered. `fix`, which leaves the
+repair uncommitted, is not. `rewind` resets the branch to the commit before the
+implementation; the test then runs the hook itself to show that it would pass,
+and the hook's log to show that the product did not run it again.
 Prerequisites: `git` and the built CLI.
 
 ```sh
