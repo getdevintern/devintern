@@ -9,6 +9,7 @@ import {
 import type { OverviewHarnessEntry, OverviewHarnesses } from "@/lib/api-overview";
 import { clearHarnessLimit, notifyQueueChanged } from "@/lib/api";
 import { PANEL, Section } from "@/components/overview/OverviewPanel";
+import { useAccessGate } from "@/lib/access";
 
 const HARNESS_SOURCE_LABELS: Record<OverviewHarnesses["source"], string> = {
   workspace_env: "Chain from AGENT_HARNESS in the workspace .env",
@@ -53,6 +54,81 @@ function LimitedStatus({ entry, now }: { entry: OverviewHarnessEntry; now: numbe
   );
 }
 
+/** "Clear limit" with its inline confirmation; needs `act`. */
+function ClearLimit({
+  name,
+  workerRunning,
+  onNotice,
+}: {
+  name: string;
+  workerRunning: boolean;
+  onNotice: (notice?: string) => void;
+}) {
+  const act = useAccessGate("act");
+  const [confirming, setConfirming] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const clearLimit = async () => {
+    setClearing(true);
+    setError(undefined);
+    onNotice(undefined);
+    const outcome = await clearHarnessLimit(name);
+    setClearing(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return;
+    }
+    setConfirming(false);
+    // With no worker there is no in-memory window to drop; the response says
+    // the persisted row was cleared and the next start applies it.
+    if (!outcome.result.workerRunning) onNotice(outcome.result.message);
+    notifyQueueChanged();
+  };
+  return confirming ? (
+    <span className="mt-1 flex flex-col items-end gap-1 whitespace-normal text-xs">
+      <span className="text-warning">
+        This only clears the recorded limit. If the account is really limited, the next agent run
+        hits it again.
+      </span>
+      <span className="flex gap-2">
+        <button
+          type="button"
+          className="rounded border border-border px-2 py-0.5 text-muted-foreground"
+          onClick={() => setConfirming(false)}
+          disabled={clearing}
+        >
+          Keep limit
+        </button>
+        <button
+          type="button"
+          className="rounded border border-warning/50 px-2 py-0.5 font-medium text-warning disabled:cursor-not-allowed disabled:opacity-45"
+          onClick={() => void clearLimit()}
+          disabled={clearing || !act.allowed}
+          title={act.hint}
+        >
+          {clearing ? "Clearing…" : "Clear limit"}
+        </button>
+      </span>
+      {error ? <span className="text-danger">{error}</span> : null}
+    </span>
+  ) : (
+    <button
+      type="button"
+      className="mt-0.5 rounded border border-border px-2 py-0.5 text-xs text-muted-foreground not-disabled:hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45"
+      onClick={() => setConfirming(true)}
+      disabled={!act.allowed}
+      title={
+        act.hint ??
+        (workerRunning
+          ? "Clear the recorded usage limit"
+          : "Clear the recorded usage limit; the next worker start applies it")
+      }
+    >
+      Clear limit
+    </button>
+  );
+}
+
 function HarnessRow({
   entry,
   last,
@@ -72,26 +148,8 @@ function HarnessRow({
   // nothing is actually in use, so the tag moves to the harness that resumes.
   // A stopped worker uses nothing.
   const inUse = workerRunning && entry.active && entry.state !== "limited";
-  const [confirming, setConfirming] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const [error, setError] = useState<string | undefined>();
+  // Held by the row: it outlives the "Clear limit" control once the limit is gone.
   const [notice, setNotice] = useState<string | undefined>();
-  const clearLimit = async () => {
-    setClearing(true);
-    setError(undefined);
-    setNotice(undefined);
-    const outcome = await clearHarnessLimit(entry.name);
-    setClearing(false);
-    if (!outcome.ok) {
-      setError(outcome.error);
-      return;
-    }
-    setConfirming(false);
-    // With no worker there is no in-memory window to drop; the response says
-    // the persisted row was cleared and the next start applies it.
-    if (!outcome.result.workerRunning) setNotice(outcome.result.message);
-    notifyQueueChanged();
-  };
   return (
     <li
       className="ov-harness grid grid-cols-[22px_minmax(7rem,1fr)_auto] items-center gap-3 px-4 py-2.5"
@@ -137,46 +195,7 @@ function HarnessRow({
         ) : entry.state === "limited" ? (
           <>
             <LimitedStatus entry={entry} now={now} />
-            {confirming ? (
-              <span className="mt-1 flex flex-col items-end gap-1 whitespace-normal text-xs">
-                <span className="text-warning">
-                  This only clears the recorded limit. If the account is really limited, the next
-                  agent run hits it again.
-                </span>
-                <span className="flex gap-2">
-                  <button
-                    type="button"
-                    className="rounded border border-border px-2 py-0.5 text-muted-foreground"
-                    onClick={() => setConfirming(false)}
-                    disabled={clearing}
-                  >
-                    Keep limit
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded border border-warning/50 px-2 py-0.5 font-medium text-warning"
-                    onClick={() => void clearLimit()}
-                    disabled={clearing}
-                  >
-                    {clearing ? "Clearing…" : "Clear limit"}
-                  </button>
-                </span>
-                {error ? <span className="text-danger">{error}</span> : null}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="mt-0.5 rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
-                onClick={() => setConfirming(true)}
-                title={
-                  workerRunning
-                    ? "Clear the recorded usage limit"
-                    : "Clear the recorded usage limit; the next worker start applies it"
-                }
-              >
-                Clear limit
-              </button>
-            )}
+            <ClearLimit name={entry.name} workerRunning={workerRunning} onNotice={setNotice} />
           </>
         ) : entry.state === "unconfirmed" ? (
           <>

@@ -349,6 +349,11 @@
   color: var(--muted-foreground);
 }
 
+.dashboard-help-limit {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .dashboard-help-identity {
   display: flex;
   align-items: center;
@@ -807,6 +812,11 @@ a.strip-link:hover .strip-item svg {
     display: block;
     border-top: 1px solid var(--border);
     padding: 12px 16px 24px;
+  }
+
+  /* Scrolled to the end, the reason must clear the floating assistant button. */
+  .dashboard-mobile-footer:has(.dashboard-help-limit) {
+    padding-bottom: 80px;
   }
 
   .dashboard-mobile-footer .dashboard-help {

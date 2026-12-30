@@ -16,7 +16,7 @@ import {
   ProposalStoreContext,
 } from "@/components/assistant/proposal-store";
 import type { ProposalStore } from "@/components/assistant/proposal-store";
-import { AccessProvider, READ_ONLY_HINT } from "@/lib/access";
+import { AccessProvider } from "@/lib/access";
 import type { AccessLevel } from "@/lib/access";
 import type { ProposalOutcome } from "@/lib/assistant-api";
 import { parseProposalPart } from "@/lib/assistant-proposals";
@@ -261,12 +261,12 @@ function withAccess(level: AccessLevel, card: Proposal) {
   );
 }
 
-test("below admin, a config card's Apply is disabled with the read-only tooltip", async () => {
+test("below admin, a config card's Apply is disabled with the admin tooltip", async () => {
   page = new AssistantHarness(() => Response.json({ status: "applied", message: "" }));
   await page.render(withAccess("act", CONFIG));
   const apply = page.button("Apply") as HTMLButtonElement;
   expect(apply.disabled).toBe(true);
-  expect(apply.title).toBe(READ_ONLY_HINT);
+  expect(apply.title).toStartWith("Needs admin access on this worker: ");
   expect((page.button("Discard") as HTMLButtonElement).disabled).toBe(true);
 });
 
