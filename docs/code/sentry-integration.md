@@ -4,7 +4,7 @@ sidebarLabel: "Sentry Auto-fixes"
 description: "Turn Sentry error groups into repo-routed fixes from the workspace worker"
 section: "Automation Reference"
 order: 3
-dateModified: 2026-12-29
+dateModified: 2026-12-30
 ---
 
 # Sentry Auto-fixes
@@ -60,6 +60,19 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
   --env-file ~/sentry.env --json
 ```
 
+## Disconnect
+
+```bash
+devintern worker connect sentry --disconnect              # the only connected organization
+devintern worker connect sentry --disconnect --org acme   # one of several
+```
+
+This removes the integration's connection for one organization: the relay's registration with the token hashes it keeps, and the tokens saved in this workspace. It needs a DevIntern sign-in and never prompts. If the relay cannot be reached, nothing is removed, so you can run it again.
+
+- The integration stays installed in Sentry. To revoke its access fully, also uninstall it in the organization's integration settings (`https://sentry.io/settings/<org>/integrations/`).
+- Other workspaces and machines on the same DevIntern account that use this Sentry organization lose the connection too.
+- `workspace.toml` and auth tokens are not changed. Monitors with their own `SENTRY_AUTH_TOKEN` keep working; the command lists the ones left without a credential. For those, connect again, add a token, or remove or disable the entry.
+
 ## Flags
 
 | Flag                 | Default                | Description                                                                     |
@@ -73,6 +86,7 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
 | `--status`           | off                    | Integration: finish the install started with `--no-wait` (alias: `--resume`)    |
 | `--claim <code>`     | none                   | Integration: the code shown after installing from Sentry                        |
 | `--takeover`         | off                    | Integration: move an installation connected to another DevIntern account        |
+| `--disconnect`       | off                    | Integration: remove the connection; see [Disconnect](#disconnect)               |
 | `--token`            | off                    | Use an auth token instead of the integration                                    |
 | `--env-file <path>`  | none                   | File holding `SENTRY_AUTH_TOKEN`. It must be mode `0600` or it is refused       |
 | `--yes`              | off                    | Auth token: replace the stored token of a monitor that already exists           |
@@ -80,7 +94,7 @@ devintern worker connect sentry --org acme --project api,web --repo backend \
 
 Every project is checked against Sentry first; if any check fails, no monitor is written. An existing monitor for the same organization, project, and repository is left alone (with an auth token and flags you must pass `--yes`, which replaces its token, or gives an integration monitor an `env_file` for it). To change `query`, edit `workspace.toml`.
 
-With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, `sentry_authorization_failed`, `authorization_denied`, `authorization_expired`, `no_pending_authorization`, or `sentry_integration_unavailable`.
+With `--json`, a connected result has `credential.kind` (`oauth` or `api-token`) and lists each monitor as `{id, organization, project, repo, baseUrl, envFile, action, unresolvedIssues}` where `action` is `added`, `updated`, or `unchanged`; integration monitors have no `envFile`. Failures set `result` to `failure` with an `error` and a `code` such as `missing_token`, `missing_flags`, `env_file_unreadable`, `monitor_exists`, `sentry_validation_failed`, `sentry_claim_failed`, `sentry_authorization_failed`, `authorization_denied`, `authorization_expired`, `no_pending_authorization`, or `sentry_integration_unavailable`; with `--disconnect`, `org_required`, `unknown_org`, or `sentry_disconnect_failed`.
 
 ## Manual configuration
 

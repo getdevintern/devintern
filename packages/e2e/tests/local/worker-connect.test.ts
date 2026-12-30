@@ -342,9 +342,9 @@ const validationCases: Array<{
     error: "--repo is only valid for Sentry and Datadog connect.",
   },
   {
-    name: "--disconnect with a non-gitlab target",
+    name: "--disconnect with a target that has no connection to remove",
     args: () => ["linear", "--disconnect"],
-    error: "--disconnect is only valid for the GitLab and Jira connect targets.",
+    error: "--disconnect is only valid for the GitLab, Jira and Sentry connect targets.",
   },
   {
     name: "--site with a target that has no site",
@@ -360,6 +360,11 @@ const validationCases: Array<{
     name: "--disconnect with a Jira OAuth flag",
     args: () => ["jira", "--disconnect", "--status"],
     error: "--disconnect and --status cannot be combined.",
+  },
+  {
+    name: "--disconnect with a Sentry auth-token flag",
+    args: () => ["sentry", "--disconnect", "--token"],
+    error: "--disconnect and --token cannot be combined.",
   },
   {
     name: "--workspace pointing at a missing file",

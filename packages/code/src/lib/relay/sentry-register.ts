@@ -103,6 +103,26 @@ export function recordSentryRegistration(
   );
 }
 
+/** Forget the source all Sentry installations share, once the last one is gone. */
+export function forgetSentryRegistration(workingDir: string): void {
+  const state = loadRelayState(workingDir);
+  if (!state) return;
+  const sources = (state.sources ?? []).filter((entry) => !/^sentry/.test(entry.source));
+  const owned = (state.worker?.owned ?? []).filter(
+    (ref) => !(ref.kind === "source" && /^sentry/.test(ref.key)),
+  );
+  if (
+    sources.length === (state.sources ?? []).length &&
+    owned.length === (state.worker?.owned ?? []).length
+  ) {
+    return;
+  }
+  saveRelayState(
+    { ...state, sources, ...(state.worker ? { worker: { ...state.worker, owned } } : {}) },
+    workingDir,
+  );
+}
+
 /**
  * Register the installation with the relay and remember the source, so this
  * workspace's worker claims it on startup.

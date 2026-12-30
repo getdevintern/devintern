@@ -1,6 +1,7 @@
 /**
  * `devintern worker connect sentry` with a saved Sentry installation: the
- * registration it sends the relay (`register-sentry-app`), fully offline.
+ * registration it sends the relay (`register-sentry-app`), and `--disconnect`
+ * (`disconnect-sentry-app`), fully offline.
  *
  * A seeded `credentials/sentry.json` stands in for the browser OAuth hand-off,
  * so the run reuses it. The relay is the loopback `FakeRelay` (its
@@ -10,14 +11,14 @@
  * other HTTP(S) request goes to a proxy that records and refuses it.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FakeRelay } from "../../helpers/fake-relay";
 import { command } from "../../helpers/process";
 import type { CommandResult } from "../../helpers/process";
 import { proxyEnvironment, startRecordingProxy } from "../../helpers/recording-proxy";
 import type { RecordingProxy } from "../../helpers/recording-proxy";
-import { writeSentryInstallations } from "../../helpers/sentry-installation";
+import { sentryCredentialFile, writeSentryInstallations } from "../../helpers/sentry-installation";
 import { cliPath, WorkerFixture } from "../../helpers/worker";
 import { FakeSentryServer } from "../../providers/fake-sentry";
 import { FakeSupabaseAuth, fakeAccessToken } from "../../providers/fake-supabase-auth";
@@ -57,6 +58,10 @@ class RegisterFixture {
   readonly oauthStarts: Array<Record<string, unknown>> = [];
   /** The answer to `sentry-oauth-start`; without one the action is rejected. */
   oauthStart: RegisterAnswer | undefined;
+  /** Bodies of the `disconnect-sentry-app` requests, in order. */
+  readonly disconnects: Array<Record<string, unknown>> = [];
+  /** The answer to `disconnect-sentry-app`. */
+  disconnectAnswer: RegisterAnswer = { body: { removed: true } };
   /** What the relay answers next; the last entry repeats. */
   answers: RegisterAnswer[] = [REGISTERED];
   private proxy: RecordingProxy | undefined;
@@ -70,6 +75,10 @@ class RegisterFixture {
         if (action === "sentry-oauth-start") {
           this.oauthStarts.push(body);
           return this.oauthStart;
+        }
+        if (action === "disconnect-sentry-app") {
+          this.disconnects.push(body);
+          return this.disconnectAnswer;
         }
         if (action !== "register-sentry-app") return undefined;
         const index = this.registrations.push(body) - 1;
@@ -130,12 +139,20 @@ class RegisterFixture {
     );
   }
 
+  disconnect(...flags: string[]): Promise<CommandResult> {
+    return command(
+      [process.execPath, cliPath, "worker", "connect", "sentry", "--disconnect", ...flags],
+      this.worker.workspaceDir,
+      this.worker.env,
+    );
+  }
+
   /** No credential reached the output, the relay request bodies, or the network. */
   expectContained(...results: CommandResult[]): void {
     const secrets = [this.sentryAccessToken, this.sentryRefreshToken];
     const texts = [
       ...results.flatMap((result) => [result.stdout, result.stderr]),
-      JSON.stringify(this.registrations),
+      JSON.stringify([this.registrations, this.disconnects]),
     ];
     expect(texts.filter((text) => secrets.some((secret) => text.includes(secret)))).toEqual([]);
     expect(this.proxy?.requests()).toEqual([]);
@@ -258,4 +275,60 @@ test.skipIf(!existsSync(cliPath))(
       fixture.expectContained(first, second);
     }),
   90_000,
+);
+
+test.skipIf(!existsSync(cliPath))(
+  "worker connect sentry --disconnect keeps the connection when the relay fails, then removes it",
+  () =>
+    withFixture(async (fixture) => {
+      const connected = await fixture.connect();
+      expect(connected.exitCode, connected.stderr).toBe(0);
+      const credentials = sentryCredentialFile(fixture.worker.workspaceDir);
+      const configPath = join(fixture.worker.workspaceDir, "workspace.toml");
+      const relayPath = join(fixture.worker.workspaceDir, "state", "code", "relay.json");
+      const sources = () =>
+        (JSON.parse(readFileSync(relayPath, "utf8")) as { sources?: Array<{ source: string }> })
+          .sources;
+      const saved = readFileSync(credentials, "utf8");
+      const config = readFileSync(configPath, "utf8");
+      expect(sources()).toEqual([{ source: "sentry" }]);
+
+      fixture.disconnectAnswer = { status: 500, body: { error: "relay storage is down" } };
+      const failed = await fixture.disconnect("--json");
+
+      expect(failed.exitCode, failed.stderr).toBe(1);
+      expect(JSON.parse(failed.stdout)).toMatchObject({
+        target: "sentry",
+        result: "failure",
+        code: "sentry_disconnect_failed",
+        error: expect.stringContaining("relay storage is down"),
+      });
+      expect(readFileSync(credentials, "utf8")).toBe(saved);
+      expect(sources()).toEqual([{ source: "sentry" }]);
+
+      fixture.disconnectAnswer = { body: { removed: true } };
+      const result = await fixture.disconnect("--json");
+
+      expect(result.exitCode, result.stderr).toBe(0);
+      const document = JSON.parse(result.stdout) as { result: string; warnings: string[] };
+      expect(document).toMatchObject({ target: "sentry", result: "disconnected" });
+      expect(document.warnings).toHaveLength(1);
+      expect(document.warnings[0]).toContain("e2e-org/e2e-project");
+      expect(result.stderr).toContain("still installed in Sentry");
+      expect(result.stderr).toContain("devintern worker connect sentry --org e2e-org");
+      expect(fixture.disconnects).toEqual([
+        { action: "disconnect-sentry-app", installationId: "inst-e2e-1" },
+        { action: "disconnect-sentry-app", installationId: "inst-e2e-1" },
+      ]);
+      expect(existsSync(credentials)).toBe(false);
+      expect(sources()).toEqual([]);
+      expect(readFileSync(configPath, "utf8")).toBe(config);
+
+      const again = await fixture.disconnect();
+      expect(again.exitCode, again.stderr).toBe(0);
+      expect(again.stdout).toContain("No Sentry integration connection to remove");
+      expect(fixture.disconnects).toHaveLength(2);
+      fixture.expectContained(connected, failed, result, again);
+    }),
+  120_000,
 );

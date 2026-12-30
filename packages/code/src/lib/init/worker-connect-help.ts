@@ -21,8 +21,10 @@ Options:
   --workspace <path>   Use this workspace.toml
   --team <name>        Use one team's tracker credentials
   --repo <name>        Repository that owns a Sentry project or Datadog service
-  --disconnect         Remove managed GitLab hooks (polling remains enabled), or
-                       the Jira OAuth connection and its stored credential
+  --disconnect         Remove managed GitLab hooks (polling remains enabled), the
+                       Jira OAuth connection and its stored credential, or the
+                       Sentry integration's connection (--org <slug> when
+                       several organizations are connected)
   --takeover           Move registrations another worker on this account serves
                        to this worker (it then receives their events alone)
   --json               Print one JSON document on stdout (text goes to stderr)

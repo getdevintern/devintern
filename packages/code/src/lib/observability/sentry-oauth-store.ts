@@ -6,7 +6,7 @@
  * file lock and is persisted before the new token is used.
  */
 
-import { readFileSync } from "fs";
+import { readFileSync, rmSync } from "fs";
 
 import {
   credentialFilePath,
@@ -151,6 +151,32 @@ export async function saveSentryInstallation(
   await withLock(workspaceDir, async () =>
     writeInstallation(workspaceDir, { connectedAt: new Date().toISOString(), ...installation }),
   );
+}
+
+/**
+ * Delete one organization's entry once `disconnect` succeeded; the file goes
+ * with the last entry. Everything runs under the lock and on a fresh read, so a
+ * concurrent refresh can neither rotate the tokens meanwhile nor write the
+ * entry back. When `disconnect` throws, nothing is deleted.
+ *
+ * @param disconnect - Drops the connection at the relay
+ */
+export async function removeSentryInstallation(
+  workspaceDir: string,
+  chosen: SentryInstallation,
+  disconnect: (installation: SentryInstallation) => Promise<void>,
+): Promise<void> {
+  await withLock(workspaceDir, async () => {
+    // Connecting again while we waited may have replaced the installation id.
+    const current = findSentryInstallation(workspaceDir, chosen.orgSlug) ?? chosen;
+    await disconnect(current);
+    const installations = loadSentryInstallations(workspaceDir).filter(
+      (entry) => entry.installationId !== current.installationId,
+    );
+    const path = sentryCredentialPath(workspaceDir);
+    if (installations.length > 0) writeCredentialFile(path, { version: 1, installations });
+    else rmSync(path, { force: true });
+  });
 }
 
 /** An uninstall report; the installation id is the key, the org slug a fallback. */
