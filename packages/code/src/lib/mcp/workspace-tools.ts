@@ -154,8 +154,8 @@ export function buildWorkspaceConfigDocument(workspaceDir: string): Record<strin
   };
 }
 
-/** Register the workspace, env, and usage tools. */
-export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void {
+/** Register the config and env tools (also part of the page-chat tool set). */
+export function registerConfigReadTools(server: McpServer, ctx: McpContext): void {
   server.registerTool(
     "get_workspace_config",
     {
@@ -187,6 +187,11 @@ export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void
     },
     () => jsonResult(buildEnvStatus(ctx.workspaceDir)),
   );
+}
+
+/** Register the workspace, env, and usage tools. */
+export function registerWorkspaceTools(server: McpServer, ctx: McpContext): void {
+  registerConfigReadTools(server, ctx);
   server.registerTool(
     "get_usage_status",
     {

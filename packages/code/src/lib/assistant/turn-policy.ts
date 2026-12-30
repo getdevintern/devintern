@@ -16,6 +16,11 @@
  * and native Claude Code enforce (`checkAssistantSandbox` refuses page chats
  * under any other sandbox, and under any harness but Claude Code, whose
  * transcripts are the only ones this list hides).
+ *
+ * A page chat also gets a network allowlist without this machine in it
+ * (page-chat-network.ts), so it cannot call the dashboard API and click Apply
+ * on its own proposal: the API trusts any loopback caller, and its Host and
+ * Origin checks only stop browsers.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "fs";
@@ -25,6 +30,7 @@ import { resolveHomeDir } from "@devintern/agent-harness";
 import type { SandboxPolicy } from "@devintern/agent-harness";
 
 import { workspaceConfigPath, workspaceStateDir } from "../workspace/paths";
+import { pageChatAllowedDomains } from "./page-chat-network";
 import type { AssistantWorkspaceView } from "./selection";
 
 /** What a turn's policy depends on about its chat. */
@@ -41,7 +47,8 @@ export interface TurnPolicyTarget {
  * tokens: the masked MCP tools report credential state instead. A page chat
  * reads, inside the workspace home, only its chat directory, its uploads and
  * its subject repo's checkout;
- * see {@link pageChatDeniedPaths}.
+ * see {@link pageChatDeniedPaths}. It reaches only the hosts of
+ * {@link pageChatAllowedDomains}.
  */
 export function assistantPolicy(
   workspaceDir: string,
@@ -54,6 +61,8 @@ export function assistantPolicy(
   if (target.kind === "page") {
     return {
       ...writable,
+      network: { allowedDomains: pageChatAllowedDomains() },
+      blockLoopback: true,
       readablePaths: [
         chatDir,
         ...(target.checkoutPath ? [target.checkoutPath] : []),

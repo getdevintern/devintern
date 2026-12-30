@@ -58,6 +58,13 @@ export interface SandboxPolicy {
    * filter and Docker's per-sandbox rules).
    */
   network: "open" | { allowedDomains: string[] };
+  /**
+   * The agent must not connect to servers on this machine, such as the
+   * dashboard API, which trusts loopback callers. Set it together with a
+   * {@link network} allowlist: nono's allowlist already blocks loopback, and
+   * native Claude Code additionally needs local binding off.
+   */
+  blockLoopback?: boolean;
   /** Absolute path to the directory the agent operates in. */
   workingDir: string;
   /**
