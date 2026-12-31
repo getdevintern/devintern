@@ -46,16 +46,11 @@ import {
   reconcileOpenAgentPrs,
 } from "../review/agent-pr-reconciler";
 import type { ConditionalResult, PolledPr } from "../review/agent-pr-reconciler";
-import {
-  describeGitHubAuthFailure,
-  isGitHubAuthError,
-  isGitHubTransientError,
-} from "../code-host/github/github-errors";
 import type { CronOrIntervalSchedule } from "../automation/config";
 import type { RunStore } from "../state/run-recorder";
 import type { TaskExecutionResult } from "./task-polling";
 import type { WebhookQueue } from "../state/webhook-queue";
-import type { WorkerState } from "../state/worker-state";
+import type { AgentPr, WorkerState } from "../state/worker-state";
 import type { ConflictResolutionMode } from "../workspace/config";
 import type { Acquirer } from "../../worker";
 import { TeamPrSweeper } from "./team-pr-sweep";
@@ -64,8 +59,10 @@ import { BaseSyncScheduler } from "./base-sync";
 import type { ResolveConflicts } from "./base-sync";
 import { ConflictWindowController } from "./conflict-window-controller";
 import type { ConflictWindowStatus, ConflictWindowTriggerOutcome } from "./conflict-window";
-import { AuthorGate, isBotLogin } from "../review/author-gate";
-import { isBotAuthored } from "../review/mention-trigger";
+import { PollFailureReporter, recordStages } from "./poll-failure-reporter";
+import type { PollStage, TickStages } from "./poll-failure-reporter";
+import { ReviewFeedbackCollector } from "./review-feedback-collector";
+import type { ReviewFeedbackGitHub } from "./review-feedback-collector";
 
 // The PR-state protocol types live with the reconciler, which shares them;
 // re-exported so poller consumers keep their existing import paths.
@@ -78,6 +75,7 @@ export {
   teamPrStateCursorSource,
 } from "./team-pr-sweep";
 export type { PolledPrListItem } from "./team-pr-sweep";
+export type { PolledComment, PolledReview } from "./review-feedback-collector";
 // Resolver/feedback subprocess helpers live in ./review-cli; re-exported so
 // existing importers keep their paths.
 export {
@@ -93,38 +91,9 @@ export type { ConflictWindowStatus, ConflictWindowTriggerOutcome };
 // Base-sync policy lives in ./base-sync; re-exported for existing importers.
 export { baseSyncFailure, baseSyncRetryBackoffMs, baseSyncReviveCooldownMs } from "./base-sync";
 
-export interface PolledReview {
-  id: number;
-  state: string;
-  user: { login: string; type: string };
-}
-
-export interface PolledComment {
-  id: number;
-  body?: string | null;
-  user: { login: string; type: string };
-  created_at: string;
-}
-
 /** GitHub access used by the poller (injected for tests). */
-export interface ReviewPollingGitHub {
+export interface ReviewPollingGitHub extends ReviewFeedbackGitHub {
   fetchPr(repo: string, prNumber: number, etag?: string): Promise<ConditionalResult<PolledPr>>;
-  fetchReviews(
-    repo: string,
-    prNumber: number,
-    etag?: string,
-  ): Promise<ConditionalResult<PolledReview[]>>;
-  fetchReviewCommentsSince(
-    repo: string,
-    prNumber: number,
-    sinceIso: string,
-  ): Promise<PolledComment[]>;
-  /**
-   * Whether `login` has write, maintain, or admin permission on the repo.
-   * Must throw on API failure (never report an error as a denial or a grant):
-   * the poller fails closed and re-evaluates the trigger on the next cycle.
-   */
-  userHasPushAccess(repo: string, login: string): Promise<boolean>;
   /**
    * List a repo's open PRs (team-PR base sync discovery). Optional: without
    * it, `sync_team_prs` repos fall back to own-PR-only base sync.
@@ -140,29 +109,6 @@ export interface ReviewPollingGitHub {
    * an exhausted base sync waits for a new head or a new PR-reported base.
    */
   fetchBranchHeadSha?(repo: string, branch: string): Promise<string | null>;
-}
-
-/**
- * Endpoint group a polling pass can fail on. Recovery is tracked per stage so
- * a successful metadata-only PR fetch cannot clear a reviews/comments throttle
- * that was never re-tested.
- */
-type PollStage = "pr-state" | "reviews" | "comments" | "write" | "open-prs";
-
-/** Human label for a stage, used in credential warnings. */
-const POLL_STAGE_LABELS: Record<PollStage, string> = {
-  "pr-state": "reading PR state",
-  reviews: "reading reviews",
-  comments: "reading review comments",
-  write: "posting a review comment",
-  "open-prs": "listing open PRs",
-};
-
-interface AuthFailureEntry {
-  repo: string;
-  stage: PollStage;
-  lastWarnAt: number | null;
-  active: boolean;
 }
 
 /** Stage progress for one PR pass; mutated by {@link ReviewPollingAcquirer.pollPr}. */
@@ -257,30 +203,6 @@ export interface ReviewPollingAcquirerOptions {
   syncTeamPrsRepos?: string[] | (() => string[]);
 }
 
-/** Per-tick stage bookkeeping for credential-failure throttling. */
-interface TickStages {
-  /** Stages that completed in this tick, per repo (union over its requests). */
-  succeeded: Map<string, Set<PollStage>>;
-  /** Stages that failed with a credential error in this tick, per repo. */
-  failed: Map<string, Set<PollStage>>;
-}
-
-/** Add `stages` to `repo`'s entry in a per-tick stage map. */
-function recordStages(
-  target: Map<string, Set<PollStage>>,
-  repo: string,
-  stages: Iterable<PollStage>,
-): void {
-  let entry = target.get(repo);
-  if (!entry) {
-    entry = new Set();
-    target.set(repo, entry);
-  }
-  for (const stage of stages) entry.add(stage);
-}
-
-/** Dedupe source for review/comment ids. */
-const SOURCE = "github:reviews";
 /**
  * Polls the agent's own PRs for review feedback.
  */
@@ -292,20 +214,15 @@ export class ReviewPollingAcquirer implements Acquirer {
   private prCache = new Map<string, PolledPr>();
   /** Base sync of conflicting or behind PRs (own and, opted in, teammates'). */
   private baseSync: BaseSyncScheduler;
+  /** Finds new review feedback on the agent's own PRs. */
+  private feedback: ReviewFeedbackCollector;
   /** Scheduled conflict-resolution window (`conflict_resolution = "scheduled"`). */
   private conflictWindow: ConflictWindowController;
   /** When each repo's feedback was last polled; unseen repos count from startup. */
   private lastFeedbackPollAt = new Map<string, number>();
   private startedAt: number;
-  /**
-   * Per-repo/per-stage throttle state for permanent credential failures. Fleet
-   * mode resolves a distinct token per repo, so a 403 in one repo must not
-   * hide an unrelated 401 in another, and a write failure must not be silenced
-   * by a read warning (or cleared by a successful read).
-   */
-  private authFailures = new Map<string, AuthFailureEntry>();
-  /** Per-repo throttle for "404 may mean access lost" warnings. */
-  private inaccessibleWarnAt = new Map<string, number>();
+  /** Failure warnings and credential-recovery notices, throttled across ticks. */
+  private failures: PollFailureReporter;
   /** Team-PR base sync discovery state (`sync_team_prs`). */
   private teamPrs = new TeamPrSweeper(this.name);
   /** Whether this process has backfilled legacy close reasons (once per start). */
@@ -313,11 +230,13 @@ export class ReviewPollingAcquirer implements Acquirer {
 
   constructor(options: ReviewPollingAcquirerOptions) {
     this.options = options;
-    // Both read the live options object, so reloads that mutate it apply.
+    this.failures = new PollFailureReporter(this.name, () => this.now());
+    // These read the live options object, so reloads that mutate it apply.
     this.conflictWindow = new ConflictWindowController(this.name, options, () =>
       this.baseSync.resetDeferBudget(),
     );
     this.baseSync = new BaseSyncScheduler(this.name, options, this.conflictWindow);
+    this.feedback = new ReviewFeedbackCollector(this.name, options);
     this.startedAt = this.now();
   }
 
@@ -444,52 +363,13 @@ export class ReviewPollingAcquirer implements Acquirer {
       const allowedRepos = this.resolveAllowedRepos();
       const pollFeedbackFor = this.feedbackDecisions();
 
-      // Reconcile the registry with GitHub first: one conditional GET per
-      // watched PR whose result is shared with the poll loop below, so PRs
-      // closed or deleted outside the worker leave the watch list (and the
-      // dashboard's open count) within this tick even if per-PR polling
-      // later errors out.
-      const fresh = new Map<string, ConditionalResult<PolledPr>>();
-      const reconciliation = await reconcileOpenAgentPrs({
-        workerState,
-        github: this.options.github,
-        watched: workerState.listOpenAgentPrs(),
-        allowedRepos,
-        etagFor: (repo, prNumber) =>
-          this.prCache.has(agentPrKey(repo, prNumber))
-            ? workerState.getCursor(agentPrStateCursorSource(repo, prNumber))?.etag
-            : undefined,
-        fresh,
-      });
-      for (const closure of reconciliation.closed) {
-        console.log(
-          `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
-        );
-        this.baseSync.cancelClosedPr(closure.repo, closure.prNumber);
-      }
-      if (!this.closeReasonsBackfilled) {
-        this.closeReasonsBackfilled = true;
-        const github = this.options.github;
-        const n = await backfillAgentPrCloseReasons({ workerState, github, allowedRepos });
-        if (n > 0) console.log(`🧾 [${this.name}] recorded how ${n} closed agent PR(s) closed`);
-      }
+      const fresh = await this.reconcileRegistry(allowedRepos);
+      await this.backfillCloseReasonsOnce(allowedRepos);
 
       const watchedPrs = workerState.listOpenAgentPrs();
       const watchedKeys = new Set(watchedPrs.map((pr) => agentPrKey(pr.repo, pr.prNumber)));
-      for (const key of this.prCache.keys()) {
-        if (!watchedKeys.has(key)) this.clearPrCache(key);
-      }
-      this.baseSync.cancelUnwatchedOwnPrs(watchedKeys);
       const teamSyncRepos = this.activeTeamSyncRepos(allowedRepos);
-      this.teamPrs.prune(teamSyncRepos);
-      await this.baseSync.cancelClosedUnsweptTeamPrs(teamSyncRepos);
-      const watchedRepos = new Set([...watchedPrs.map((pr) => pr.repo), ...teamSyncRepos]);
-      for (const [key, entry] of this.authFailures) {
-        if (!watchedRepos.has(entry.repo)) this.authFailures.delete(key);
-      }
-      for (const repo of this.inaccessibleWarnAt.keys()) {
-        if (!watchedRepos.has(repo)) this.inaccessibleWarnAt.delete(repo);
-      }
+      await this.dropUnwatchedState(watchedPrs, watchedKeys, teamSyncRepos);
       const stages: TickStages = { succeeded: new Map(), failed: new Map() };
       for (const pr of watchedPrs) {
         // Defensive: rows registered mid-run for a foreign repo (or when
@@ -501,16 +381,14 @@ export class ReviewPollingAcquirer implements Acquirer {
         const progress: PollProgress = { completed: new Set() };
         try {
           await this.pollPr(
-            pr.repo,
-            pr.prNumber,
-            pr.createdAt,
+            pr,
             pollFeedbackFor(pr.repo),
             fresh.get(agentPrKey(pr.repo, pr.prNumber)),
             progress,
           );
         } catch (error) {
           recordStages(stages.succeeded, pr.repo, progress.completed);
-          this.handlePollFailure(stages, pr.repo, pr.prNumber, error, progress.current ?? "write");
+          this.failures.report(stages, pr.repo, pr.prNumber, error, progress.current ?? "write");
           continue;
         }
         recordStages(stages.succeeded, pr.repo, progress.completed);
@@ -524,20 +402,72 @@ export class ReviewPollingAcquirer implements Acquirer {
         }
       }
 
-      // Only a tick where the same stage succeeded proves that stage's
-      // credential works again. A metadata-only PR fetch must not clear a
-      // reviews/comments throttle it never exercised, and one PR's failure
-      // must not mask another's success in the same repo.
-      for (const [repo, succeeded] of stages.succeeded) {
-        const failed = stages.failed.get(repo);
-        for (const stage of succeeded) {
-          if (failed?.has(stage)) continue;
-          this.noteAuthRecovery(repo, stage);
-        }
-      }
+      this.failures.noteRecoveries(stages);
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Reconcile the registry with GitHub: one conditional GET per watched PR,
+   * so PRs closed or deleted outside the worker leave the watch list (and the
+   * dashboard's open count) within this tick even if per-PR polling later
+   * errors out.
+   *
+   * @returns The fetched PR states by `agentPrKey`, for the poll loop to reuse
+   */
+  private async reconcileRegistry(
+    allowedRepos: string[] | undefined,
+  ): Promise<Map<string, ConditionalResult<PolledPr>>> {
+    const { workerState, github } = this.options;
+    const fresh = new Map<string, ConditionalResult<PolledPr>>();
+    const reconciliation = await reconcileOpenAgentPrs({
+      workerState,
+      github,
+      watched: workerState.listOpenAgentPrs(),
+      allowedRepos,
+      etagFor: (repo, prNumber) => this.cachedPrEtag(repo, prNumber),
+      fresh,
+    });
+    for (const closure of reconciliation.closed) {
+      console.log(
+        `🧹 [${this.name}] ${closure.repo}#${closure.prNumber} is ${closure.reason}; unwatching`,
+      );
+      this.baseSync.cancelClosedPr(closure.repo, closure.prNumber);
+    }
+    return fresh;
+  }
+
+  /** Validator for a conditional PR GET; only sent while a 304 has a cached PR to reuse. */
+  private cachedPrEtag(repo: string, prNumber: number): string | undefined {
+    if (!this.prCache.has(agentPrKey(repo, prNumber))) return undefined;
+    return this.options.workerState.getCursor(agentPrStateCursorSource(repo, prNumber))?.etag;
+  }
+
+  /** Record how legacy closed PRs closed, once per process. */
+  private async backfillCloseReasonsOnce(allowedRepos: string[] | undefined): Promise<void> {
+    if (this.closeReasonsBackfilled) return;
+    this.closeReasonsBackfilled = true;
+    const { workerState, github } = this.options;
+    const n = await backfillAgentPrCloseReasons({ workerState, github, allowedRepos });
+    if (n > 0) console.log(`🧾 [${this.name}] recorded how ${n} closed agent PR(s) closed`);
+  }
+
+  /** Drop caches, throttles, and running base syncs of PRs and repos that left the watch. */
+  private async dropUnwatchedState(
+    watchedPrs: AgentPr[],
+    watchedKeys: ReadonlySet<string>,
+    teamSyncRepos: string[],
+  ): Promise<void> {
+    for (const key of this.prCache.keys()) {
+      if (!watchedKeys.has(key)) this.prCache.delete(key);
+    }
+    this.baseSync.cancelUnwatchedOwnPrs(watchedKeys);
+    this.teamPrs.prune(teamSyncRepos);
+    await this.baseSync.cancelClosedUnsweptTeamPrs(teamSyncRepos);
+    this.failures.forgetUnwatchedRepos(
+      new Set([...watchedPrs.map((pr) => pr.repo), ...teamSyncRepos]),
+    );
   }
 
   /**
@@ -561,169 +491,45 @@ export class ReviewPollingAcquirer implements Acquirer {
     };
   }
 
-  /**
-   * Shared failure policy for one polling request: credential errors warn
-   * (throttled per repo/stage) without captureError, transient GitHub errors
-   * only warn, anything else is captured and warned.
-   */
-  private handlePollFailure(
-    stages: TickStages,
-    repo: string,
-    prNumber: number | undefined,
-    error: unknown,
-    stage: PollStage,
-  ): void {
-    if (isGitHubAuthError(error)) {
-      // Credential failures (401/rejected, 403/under-scoped) are
-      // configuration problems that fail identically on every PR every
-      // tick. Warn the operator at most once per repo per stage per hour
-      // and intentionally skip captureError so a permanently rejected
-      // credential does not flood error tracking with duplicates.
-      recordStages(stages.failed, repo, [stage]);
-      this.warnAuthFailure(repo, prNumber, error as Error, stage);
-      return;
-    }
-    // A 408/429/5xx survived the client's retries: GitHub is momentarily
-    // unavailable and the next tick retries it. Keep the warning visible,
-    // but do not report expected upstream noise as a fresh issue.
-    if (!isGitHubTransientError(error)) {
-      captureError(error, {
-        acquirer: this.name,
-        repo,
-        prNumber,
-        stage: stage === "open-prs" ? "list-open-prs" : "poll-pr",
-      });
-    }
-    const target = prNumber === undefined ? repo : `${repo}#${prNumber}`;
-    console.warn(
-      `⚠️  [${this.name}] ${stage === "open-prs" ? "listing open PRs on" : "polling"} ` +
-        `${target} failed: ${(error as Error).message}`,
-    );
-  }
-
-  /** One credential warning per repo per stage per rolling hour. */
-  private static AUTH_WARN_INTERVAL_MS = 60 * 60 * 1000;
-
-  private static authKey(repo: string, stage: PollStage): string {
-    return `${repo.toLowerCase()}\u0000${stage}`;
-  }
-
-  private warnAuthFailure(
-    repo: string,
-    prNumber: number | undefined,
-    error: Error,
-    stage: PollStage,
-  ): void {
-    const key = ReviewPollingAcquirer.authKey(repo, stage);
-    const entry = this.authFailures.get(key) ?? {
-      repo,
-      stage,
-      lastWarnAt: null,
-      active: false,
-    };
-    entry.active = true;
-    const now = this.now();
-    if (
-      entry.lastWarnAt !== null &&
-      now - entry.lastWarnAt < ReviewPollingAcquirer.AUTH_WARN_INTERVAL_MS
-    ) {
-      this.authFailures.set(key, entry);
-      return;
-    }
-    entry.lastWarnAt = now;
-    this.authFailures.set(key, entry);
-    console.warn(
-      `⚠️  [${this.name}] GitHub rejected the credential while ${POLL_STAGE_LABELS[stage]} ` +
-        `on ${prNumber === undefined ? repo : `${repo}#${prNumber}`}: ` +
-        `${error.message} ${describeGitHubAuthFailure(error, stage === "write" ? "comment" : "reviews")}`,
-    );
-  }
-
-  /** Announce one stage's recovery and rearm that stage's throttle. */
-  private noteAuthRecovery(repo: string, stage: PollStage): void {
-    const key = ReviewPollingAcquirer.authKey(repo, stage);
-    const entry = this.authFailures.get(key);
-    if (!entry?.active) return;
-    this.authFailures.delete(key);
-    console.log(
-      `✅ [${this.name}] GitHub credential accepted again for ${repo}; ` +
-        `${POLL_STAGE_LABELS[stage]} recovered`,
-    );
-  }
-
-  private warnPrInaccessible(repo: string, prNumber: number): void {
-    const now = this.now();
-    const lastWarnAt = this.inaccessibleWarnAt.get(repo);
-    if (
-      lastWarnAt !== undefined &&
-      now - lastWarnAt < ReviewPollingAcquirer.AUTH_WARN_INTERVAL_MS
-    ) {
-      return;
-    }
-    this.inaccessibleWarnAt.set(repo, now);
-    console.warn(
-      `⚠️  [${this.name}] GitHub returned 404 for ${repo}#${prNumber}. ` +
-        "The PR may still be open but inaccessible to this worker's GitHub credential; " +
-        "keeping it watched. Check GITHUB_TOKEN access to this repository.",
-    );
-  }
-
   /** Poll a single PR; triggers at most one address-review run. */
   private async pollPr(
-    repo: string,
-    prNumber: number,
-    watchedSinceMs: number,
+    pr: AgentPr,
     pollFeedback: boolean,
     prefetched: ConditionalResult<PolledPr> | undefined,
     progress: PollProgress,
-  ): Promise<"ok" | "inaccessible"> {
-    const { workerState, github, addressPr, resolveConflicts } = this.options;
+  ): Promise<void> {
+    const { repo, prNumber } = pr;
 
-    // 1. PR state (ETag-cached): unwatch confirmed closed/merged PRs. When the
-    //    reconciliation pass already fetched this PR, its result is reused
-    //    (and already applied), so no second request is spent here.
+    // PR state (ETag-cached): unwatch confirmed closed/merged PRs. When the
+    // reconciliation pass already fetched this PR, its result is reused
+    // (and already applied), so no second request is spent here.
     progress.current = "pr-state";
-    const prSource = agentPrStateCursorSource(repo, prNumber);
-    const prKey = agentPrKey(repo, prNumber);
     const prResult =
       prefetched ??
-      (await github.fetchPr(
-        repo,
-        prNumber,
-        this.prCache.has(prKey) ? workerState.getCursor(prSource)?.etag : undefined,
-      ));
+      (await this.options.github.fetchPr(repo, prNumber, this.cachedPrEtag(repo, prNumber)));
     if (prResult.gone) {
-      this.warnPrInaccessible(repo, prNumber);
-      // A 404 can mean lost access, so it cannot prove the credential works.
-      return "inaccessible";
+      // A 404 can mean lost access, so it cannot prove the credential works:
+      // the pr-state stage stays incomplete.
+      this.failures.warnPrInaccessible(repo, prNumber);
+      return;
     }
-    if (!prefetched) {
-      const closure = applyAgentPrFetch(workerState, { repo, prNumber }, prResult);
-      if (closure) {
-        console.log(`👁️  [${this.name}] ${repo}#${prNumber} is ${closure.reason}; unwatching`);
-        this.clearPrCache(prKey);
-        this.baseSync.cancelClosedPr(repo, prNumber);
-        progress.completed.add("pr-state");
-        return "ok";
-      }
+    if (!prefetched && this.unwatchIfClosed(pr, prResult)) {
+      progress.completed.add("pr-state");
+      return;
     }
 
-    if (!prResult.notModified) {
-      if (prResult.data) this.prCache.set(prKey, prResult.data);
-
-      if (resolveConflicts && prResult.data) {
-        await this.baseSync.maybeSyncBase(repo, prNumber, prResult.data);
-      }
-    } else if (resolveConflicts) {
-      const cachedPr = this.prCache.get(prKey);
-      if (cachedPr) await this.baseSync.maybeSyncBase(repo, prNumber, cachedPr);
+    const prKey = agentPrKey(repo, prNumber);
+    if (!prResult.notModified && prResult.data) this.prCache.set(prKey, prResult.data);
+    const observedPr = prResult.notModified ? this.prCache.get(prKey) : prResult.data;
+    if (this.options.resolveConflicts && observedPr) {
+      await this.baseSync.maybeSyncBase(repo, prNumber, observedPr);
     }
 
     // Reconciliation and base sync may spend additional PR-state requests; only
     // reaching this point proves the whole pr-state stage succeeded.
     progress.completed.add("pr-state");
     progress.current = undefined;
-    if (!pollFeedback) return "ok";
+    if (!pollFeedback) return;
 
     // GitHub can return an unusable PR state (missing/null/unknown) even though
     // the row stays watched (applyAgentPrFetch refuses to close on it). Do not
@@ -732,34 +538,46 @@ export class ReviewPollingAcquirer implements Acquirer {
     // an unconfirmed PR — so events would be deduped forever without ever being
     // addressed. Skipping leaves both cursors and processed markers untouched,
     // so the feedback is picked up once the state is usable again.
-    const observedPr = prResult.notModified ? this.prCache.get(prKey) : prResult.data;
     const lifecycle = observedPr ? classifyAgentPrState(observedPr.state) : "open";
-    if (lifecycle !== "open") return "ok";
+    if (lifecycle !== "open") return;
 
-    // 2. Reviews (ETag-cached): new human changes_requested reviews.
-    // 3. Inline review comments since the last seen timestamp.
+    if (await this.collectFeedback(pr, progress)) await this.addressFeedback(pr, progress);
+  }
+
+  /** Apply a PR fetch to the registry; true when it closed the PR and ended its watch. */
+  private unwatchIfClosed(pr: AgentPr, prResult: ConditionalResult<PolledPr>): boolean {
+    const { repo, prNumber } = pr;
+    const closure = applyAgentPrFetch(this.options.workerState, { repo, prNumber }, prResult);
+    if (!closure) return false;
+    console.log(`👁️  [${this.name}] ${repo}#${prNumber} is ${closure.reason}; unwatching`);
+    this.prCache.delete(agentPrKey(repo, prNumber));
+    this.baseSync.cancelClosedPr(repo, prNumber);
+    return true;
+  }
+
+  /** Whether the PR has new reviews or inline comments to address. */
+  private async collectFeedback(pr: AgentPr, progress: PollProgress): Promise<boolean> {
+    const { repo, prNumber } = pr;
+    const gate = this.feedback.gateFor(repo, prNumber);
     // Both passes must run (each advances its own cursor), so no short-circuit.
-    // One permission lookup per distinct author per PR per cycle.
-    const gate = new AuthorGate(
-      (login) => github.userHasPushAccess(repo, login),
-      `${repo}#${prNumber}`,
-    );
     progress.current = "reviews";
-    const reviewed = await this.collectActionableReviews(repo, prNumber, gate);
+    const reviewed = await this.feedback.collectReviews(repo, prNumber, gate);
     progress.completed.add("reviews");
     progress.current = "comments";
-    const commented = await this.collectActionableComments(repo, prNumber, watchedSinceMs, gate);
+    const commented = await this.feedback.collectComments(repo, prNumber, pr.createdAt, gate);
     progress.completed.add("comments");
     progress.current = undefined;
-    if (!reviewed && !commented) {
-      return "ok";
-    }
+    return reviewed || commented;
+  }
 
+  /** Run address-review for the PR and log its outcome. */
+  private async addressFeedback(pr: AgentPr, progress: PollProgress): Promise<void> {
+    const { repo, prNumber } = pr;
     console.log(`\n📌 [${this.name}] new review feedback on ${repo}#${prNumber}`);
     progress.current = "write";
     let ok: TaskExecutionResult;
     try {
-      ok = await addressPr(repo, prNumber);
+      ok = await this.options.addressPr(repo, prNumber);
       progress.completed.add("write");
     } catch (error) {
       // addressPr runs the feedback agent and its git/repo operations, not a
@@ -776,7 +594,7 @@ export class ReviewPollingAcquirer implements Acquirer {
       console.warn(
         `⚠️  [${this.name}] addressing ${repo}#${prNumber} failed: ${(error as Error).message}`,
       );
-      return "ok";
+      return;
     } finally {
       progress.current = undefined;
     }
@@ -795,132 +613,6 @@ export class ReviewPollingAcquirer implements Acquirer {
           : `⚠️  [${this.name}] ${repo}#${prNumber} feedback run did not complete cleanly`,
       );
     }
-    return "ok";
-  }
-
-  /**
-   * Gate one trigger author. Outsiders are logged and ignored (no comment or
-   * reaction); a failed lookup leaves the trigger unprocessed so the next
-   * cycle evaluates it again.
-   *
-   * @returns `"authorized"`, `"denied"` (mark processed), or `"unknown"` (retry)
-   */
-  private async gateTrigger(
-    gate: AuthorGate,
-    repo: string,
-    prNumber: number,
-    login: string,
-    what: string,
-  ): Promise<"authorized" | "denied" | "unknown"> {
-    const verdict = await gate.verdict(login);
-    if (verdict === "denied") {
-      console.log(
-        `⛔ [${this.name}] ignoring ${what} on ${repo}#${prNumber} by @${login}: ` +
-          "no write access to the repository",
-      );
-    } else if (verdict === "unknown") {
-      console.warn(
-        `⚠️  [${this.name}] ${what} on ${repo}#${prNumber} by @${login} not evaluated: ` +
-          "permission lookup failed; will retry next cycle",
-      );
-    }
-    return verdict;
-  }
-
-  /** Mark unprocessed `changes_requested` reviews by authorized humans as actionable. */
-  private async collectActionableReviews(
-    repo: string,
-    prNumber: number,
-    gate: AuthorGate,
-  ): Promise<boolean> {
-    const { workerState, queue, github } = this.options;
-    const reviewsSource = `github:reviews:${repo}#${prNumber}`;
-    const reviewsCursor = workerState.getCursor(reviewsSource);
-    const reviewsResult = await github.fetchReviews(repo, prNumber, reviewsCursor?.etag);
-    let actionable = false;
-    if (!reviewsResult.notModified && reviewsResult.data) {
-      let lookupFailed = false;
-      for (const review of reviewsResult.data) {
-        if (
-          review.state.toLowerCase() !== "changes_requested" ||
-          review.user.type === "Bot" ||
-          isBotLogin(review.user.login)
-        ) {
-          continue;
-        }
-        const externalId = `review:${repo}#${prNumber}:${review.id}`;
-        if (queue.hasProcessed(SOURCE, externalId)) {
-          continue;
-        }
-        const verdict = await this.gateTrigger(
-          gate,
-          repo,
-          prNumber,
-          review.user.login,
-          "changes-requested review",
-        );
-        if (verdict === "unknown") {
-          lookupFailed = true;
-          continue;
-        }
-        queue.markProcessed(SOURCE, externalId);
-        if (verdict === "authorized") actionable = true;
-      }
-      // Keep the old ETag after a failed lookup: the next poll must return the
-      // review list again instead of a 304 that would hide the trigger.
-      if (reviewsResult.etag && !lookupFailed) {
-        workerState.setCursor(reviewsSource, "reviews", reviewsResult.etag);
-      }
-    }
-    return actionable;
-  }
-
-  /** Mark unprocessed non-bot inline comments as actionable and advance the cursor. */
-  private async collectActionableComments(
-    repo: string,
-    prNumber: number,
-    watchedSinceMs: number,
-    gate: AuthorGate,
-  ): Promise<boolean> {
-    const { workerState, queue, github } = this.options;
-    const commentsSource = `github:prcomments:${repo}#${prNumber}`;
-    const commentsCursor = workerState.getCursor(commentsSource);
-    const sinceIso = commentsCursor?.cursorValue ?? new Date(watchedSinceMs).toISOString();
-    const comments = await github.fetchReviewCommentsSince(repo, prNumber, sinceIso);
-    let maxCreatedAt = sinceIso;
-    let actionable = false;
-    let lookupFailed = false;
-    for (const comment of comments) {
-      if (comment.created_at > maxCreatedAt) {
-        maxCreatedAt = comment.created_at;
-      }
-      // Covers the worker's own replies, which a user token posts as a person.
-      if (isBotAuthored(comment)) {
-        continue;
-      }
-      const externalId = `comment:${repo}#${prNumber}:${comment.id}`;
-      if (queue.hasProcessed(SOURCE, externalId)) {
-        continue;
-      }
-      const verdict = await this.gateTrigger(
-        gate,
-        repo,
-        prNumber,
-        comment.user.login,
-        "inline review comment",
-      );
-      if (verdict === "unknown") {
-        lookupFailed = true;
-        continue;
-      }
-      queue.markProcessed(SOURCE, externalId);
-      if (verdict === "authorized") actionable = true;
-    }
-    // Do not move the cursor past a comment whose author could not be checked.
-    if (maxCreatedAt !== sinceIso && !lookupFailed) {
-      workerState.setCursor(commentsSource, maxCreatedAt);
-    }
-    return actionable;
   }
 
   /** Poller services for one team-PR sweep pass (shares this tick's stages). */
@@ -942,26 +634,10 @@ export class ReviewPollingAcquirer implements Acquirer {
         this.options.queue.resolveBaseSyncExhausted(repo, prNumber),
       onSuccess: (repo, stage) => recordStages(stages.succeeded, repo, [stage]),
       onFailure: (repo, prNumber, error, stage) =>
-        this.handlePollFailure(stages, repo, prNumber, error, stage),
-      warnPrInaccessible: (repo, prNumber) => this.warnPrInaccessible(repo, prNumber),
-      warnListInaccessible: (repo) => this.warnRepoListInaccessible(repo),
+        this.failures.report(stages, repo, prNumber, error, stage),
+      warnPrInaccessible: (repo, prNumber) => this.failures.warnPrInaccessible(repo, prNumber),
+      warnListInaccessible: (repo) => this.failures.warnRepoListInaccessible(repo),
     };
-  }
-
-  private warnRepoListInaccessible(repo: string): void {
-    const now = this.now();
-    const lastWarnAt = this.inaccessibleWarnAt.get(repo);
-    if (
-      lastWarnAt !== undefined &&
-      now - lastWarnAt < ReviewPollingAcquirer.AUTH_WARN_INTERVAL_MS
-    ) {
-      return;
-    }
-    this.inaccessibleWarnAt.set(repo, now);
-    console.warn(
-      `⚠️  [${this.name}] GitHub returned 404 listing open PRs on ${repo}; team-PR base sync ` +
-        "is paused for it. Check GITHUB_TOKEN access to this repository.",
-    );
   }
 
   /**
@@ -984,9 +660,5 @@ export class ReviewPollingAcquirer implements Acquirer {
     // An in-flight tick finishes its pass; the open window covers the next one.
     if (outcome.ok && this.timer) void this.tick();
     return outcome;
-  }
-
-  private clearPrCache(key: string): void {
-    this.prCache.delete(key);
   }
 }
