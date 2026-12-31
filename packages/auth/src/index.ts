@@ -25,7 +25,7 @@ import {
 import type { PendingLogin } from "./pending-login";
 import { canOpenBrowser, isRemoteCliSession, openBrowser, removeFileIfExists } from "./runtime";
 import { readStoredSession, withSessionLock, writeStoredSession } from "./session-store";
-import { createSupabaseClient } from "./supabase-client";
+import { authRequestOptions, createSupabaseClient } from "./supabase-client";
 import type { AuthenticatedUser, SupabaseAuthConfig } from "./types";
 
 export { readStoredSession } from "./session-store";
@@ -504,6 +504,7 @@ function createPkceClientWithStorage(config: SupabaseAuthConfig, items: Map<stri
       },
       detectSessionInUrl: false,
     },
+    global: authRequestOptions(config),
   });
 }
 

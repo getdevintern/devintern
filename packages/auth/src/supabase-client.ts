@@ -11,12 +11,22 @@ import type { SupabaseAuthConfig } from "./types";
 const AUTH_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
+ * `global` options every auth client is created with: requests are limited to
+ * `requestTimeoutMs`. A request that times out fails like a lost connection,
+ * which supabase-js reports as a retryable error and never as a refused session.
+ */
+export function authRequestOptions(config: SupabaseAuthConfig): { fetch: typeof fetch } {
+  const timeoutMs = config.requestTimeoutMs ?? AUTH_REQUEST_TIMEOUT_MS;
+  return {
+    fetch: ((input, init) => fetchWithTimeout(input, init, timeoutMs)) as typeof fetch,
+  };
+}
+
+/**
  * Create a Supabase client configured for CLI PKCE auth (no persisted browser
- * session). A request that times out fails like a lost connection, which
- * supabase-js reports as a retryable error and never as a refused session.
+ * session).
  */
 export function createSupabaseClient(config: SupabaseAuthConfig) {
-  const timeoutMs = config.requestTimeoutMs ?? AUTH_REQUEST_TIMEOUT_MS;
   return createClient(config.url, config.publishableKey, {
     auth: {
       flowType: "pkce",
@@ -24,8 +34,6 @@ export function createSupabaseClient(config: SupabaseAuthConfig) {
       persistSession: false,
       detectSessionInUrl: false,
     },
-    global: {
-      fetch: ((input, init) => fetchWithTimeout(input, init, timeoutMs)) as typeof fetch,
-    },
+    global: authRequestOptions(config),
   });
 }
