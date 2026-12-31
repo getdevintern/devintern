@@ -34,11 +34,6 @@
   "packages/code/src/lib/acquirers/mention-sweep.ts": {
     "complexity": 1
   },
-  "packages/code/src/lib/acquirers/review-polling.ts": {
-    "complexity": 2,
-    "max-lines": 1,
-    "max-params": 1
-  },
   "packages/code/src/lib/acquirers/team-pr-sweep.ts": {
     "complexity": 1
   },
